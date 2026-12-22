@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Lead Dialer Helper",
+  "version": "0.1.3",
+  "description": "One-key 'no answer, next lead' for the Spotter leads page. One call at a time.",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://tms.spotter.ai/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

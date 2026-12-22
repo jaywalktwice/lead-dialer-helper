@@ -1,0 +1,94 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Mock leads page (fake people, no calls)</title>
+<div class="MuiDataGrid-virtualScroller" style="height:200px;width:900px;overflow:auto;position:relative"><div id="pad" style="position:relative"></div></div>
+<div id="lists"></div><div id="phone"></div><pre id="out">RUNNING</pre>
+<script>
+// Mimics what was seen on the real page: virtual rows, stable data-id, re-sort on status change, pop-up phone.
+// The live-call screen and its "Hang up" button are a GUESS.
+const S = ['NEW','1ST CONTACT ATTEMPT','2ND CONTACT ATTEMPT','3RD CONTACT ATTEMPT','NOT INTERESTED','RECYCLED'];
+const leads = Array.from({length:14},(_,i)=>({id:String(100+i),name:'Fake Person '+String.fromCharCode(65+i),status:S[2],note:'left vm'}));
+leads[1].note='replied - No thank you, take me off'; leads[2].status=S[1]; leads[3].status=S[4];
+const log=[]; let live=null, noHang=false, mode='';
+const store={}; window.chrome={storage:{local:{get:async k=>({[k]:store[k]}),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
+const sc=document.querySelector('.MuiDataGrid-virtualScroller'), H=40;
+function render(){
+  leads.sort((a,b)=>S.indexOf(a.status)-S.indexOf(b.status)||a.id-b.id);
+  pad.style.height=leads.length*H+'px'; pad.innerHTML='';
+  const f=Math.max(0,Math.floor(sc.scrollTop/H)-1);
+  leads.slice(f,f+7).forEach((l,k)=>{const r=document.createElement('div');r.setAttribute('role','row');r.dataset.id=l.id;
+    r.style.cssText=`position:absolute;top:${(f+k)*H}px;height:${H}px`;
+    r.innerHTML=`<span data-field=name><a>${l.name}</a></span><span data-field=status><input role=combobox aria-expanded=false value="${l.status}"><button class="MuiAutocomplete-popupIndicator">v</button></span><span data-field=generalNote>${l.note}</span><button class=ph><svg data-testid=LocalPhoneIcon></svg></button>`;
+    const inp=r.querySelector('input');
+    r.querySelector('.MuiAutocomplete-popupIndicator').onclick=()=>{inp.setAttribute('aria-expanded','true');inp.setAttribute('aria-controls','lb');
+      lists.innerHTML='<ul id=lb role=listbox>'+S.map(s=>`<li role=option>${s.replace('<','&lt;')}</li>`).join('')+'</ul>';
+      lists.querySelectorAll('li').forEach(o=>o.onclick=()=>{log.push(`mark ${l.name} ${o.textContent}`);l.status=o.textContent;lists.innerHTML='';render()})};
+    r.querySelector('.ph').onclick=()=>phoneUI(l,'connecting');
+    pad.append(r)});
+}
+function phoneUI(l,st){
+  if(st==='live'&&mode==='notabs'){phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button><svg data-testid="CallEndIcon"></svg></button></div>`;phone.querySelector('button').onclick=()=>{log.push('hangup '+l.name);live=null;setTimeout(()=>phoneUI(l,'idle'),300)};return}
+  if(st==='live'&&mode==='same') st='idle';
+  phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button class=x><svg data-testid=CloseIcon></svg></button><button>Dialer</button><button>Call Recordings</button>`+
+    (st==='live'?(noHang?'<button title="Mystery">?</button>':'<button title="Hang up">h</button>'):`<button title="Call" ${st==='connecting'?'disabled':''}>c</button>`)+'</div>';
+  phone.querySelector('.x').onclick=()=>{phone.innerHTML=''};
+  if(st==='connecting') setTimeout(()=>phoneUI(l,'idle'),600);
+  const c=phone.querySelector('[title=Call]'); if(c) c.onclick=()=>{if(live)log.push('ERROR two calls');live=l;log.push('dial '+l.name);setTimeout(()=>phoneUI(l,'live'),300)};
+  const h=phone.querySelector('[title="Hang up"]'); if(h) h.onclick=()=>{log.push('hangup '+l.name);live=null;setTimeout(()=>phoneUI(l,'idle'),300)};
+}
+// Hidden browsers may not fire scroll events, so watch the position instead.
+let lastTop=0; setInterval(()=>{if(sc.scrollTop!==lastTop){lastTop=sc.scrollTop;render()}},30); render();
+</script>
+<script src="../extension/content.js"></script>
+<script>
+(async()=>{
+  const w=ms=>new Promise(r=>setTimeout(r,ms)), R=document.getElementById('lead-dialer-helper').shadowRoot;
+  const q=s=>R.querySelector(s), msg=()=>q('.m').textContent, res=[];
+  const ok=(n,c)=>res.push((c?'PASS ':'FAIL ')+n+(c?'':'  msg='+msg()+' log='+JSON.stringify(log)));
+  const settle=async()=>{await w(200);for(let i=0;i<400&&q('#na').disabled;i++)await w(100)};
+  const press=async id=>{q(id).click();await settle()};
+  const st=n=>leads.find(l=>l.name==='Fake Person '+n).status;
+  try{
+    await press('#load'); ok('load finds 13 of 14, nobody dialed',/^13 to call, 1 left/.test(msg())&&!log.length);
+    await press('#na'); ok('dials first lead only',log.join()==='dial Fake Person C');
+    await press('#na'); ok('hang up, 1st goes to 2nd, then next dial',log.slice(1).join()==='hangup Fake Person C,mark Fake Person C 2ND CONTACT ATTEMPT,dial Fake Person A');
+    await press('#na'); ok('2nd goes to 3rd',st('A')===S[3]); ok('opt-out note stops the dialer',/Check before calling Fake Person B/.test(msg())&&!log.includes('dial Fake Person B'));
+    const n0=log.length; await press('#na'); ok('F8 cannot push past the opt-out stop',log.length===n0);
+    await press('#skip'); ok('skip moves on, B untouched',log.at(-1)==='dial Fake Person E'&&st('B')===S[2]);
+    const n1=log.length; await press('#next'); ok('F7 refuses during a live call',log.length===n1&&/live/.test(msg()));
+    phone.querySelector('[title="Hang up"]').click(); await w(500); await press('#next');
+    ok('F7 leaves status alone and dials next',st('E')===S[2]&&log.at(-1)==='dial Fake Person F');
+    q('#na').click(); await w(4200); q('#pause').click(); await settle();
+    ok('stop during countdown prevents the dial',st('F')===S[3]&&log.at(-1).startsWith('mark Fake Person F')&&/Paused/.test(msg()));
+    noHang=true; await press('#na'); const n2=log.length; await press('#na');
+    ok('unknown hang up button: stops, no mark, no new dial',log.length===n2&&/cannot find the hang up/.test(msg())&&st('G')===S[2]);
+    noHang=false; phoneUI(live,'live'); phone.querySelector('[title="Hang up"]').click(); await w(500);
+    for(let i=0;i<9;i++) await press('#na');
+    ok('reaches the end of the list',/List finished/.test(msg()));
+    const d=log.filter(x=>x.startsWith('dial')); ok('no one dialed twice, no overlapping calls',new Set(d).size===d.length&&!log.includes('ERROR two calls'));
+    ok('everyone except B and D dialed',d.length===12);
+    await press('#load'); ok('called once: can be called again today',/^3 to call/.test(msg()));
+    const set=v=>{q('#secs').value=v;q('#secs').onchange()};
+    set('0'); ok('countdown minimum is 1',q('#secs').value==='1'); set('99'); ok('countdown maximum is 30',q('#secs').value==='30');
+    set('6'); ok('countdown is saved',store.countdown===6);
+    await press('#na'); q('#any').click(); await w(500); ok('countdown uses the setting',/ in 6\.\.\./.test(msg())); q('#pause').click(); await settle();
+    const id=n=>leads.find(l=>l.name==='Fake Person '+n).id, h=3600e3, now=Date.now();
+    store.calls={[id('B')]:[now-3*h,now-2*h,now-h],[id('C')]:[now-3*h,now-2*h],[id('E')]:[now-30*h,now-2*h,now-h]};
+    await press('#load'); ok('3 calls in 24h blocks; 2 calls or an old one does not',/^2 to call/.test(msg()));
+    store.calls[id('C')].push(now); store.calls[id('E')].push(now);
+    leads.find(l=>l.name==='Fake Person N').status='RECYCLED'; render(); set('1');
+    await press('#load'); ok('recycled lead is picked up',/^1 to call/.test(msg()));
+    await press('#na'); ok('recycled lead dialed and counted',log.at(-1)==='dial Fake Person N'&&store.calls[id('N')].length===1);
+    await press('#na'); ok('recycled goes to 1st',st('N')===S[1]);
+    // Two guesses at what the real live screen does.
+    const fresh=async(n)=>{live=null;phone.innerHTML='';store.calls={};leads.forEach(l=>l.status=S[4]);n.forEach(x=>leads.find(l=>l.name==='Fake Person '+x).status=S[2]);render();await press('#load')};
+    mode='notabs'; await fresh(['C','E','F']); await press('#na'); await press('#na');
+    ok('live screen without tabs: recognised, hung up, marked, next',log.slice(-3).join()==='hangup Fake Person C,mark Fake Person C 3RD CONTACT ATTEMPT,dial Fake Person E');
+    mode='same'; await fresh(['C','E','F']); await press('#na'); const n3=log.length;
+    await press('#na'); await press('#next'); await press('#load');
+    ok('unrecognised live call: F8, F7 and Load all refuse',log.length===n3&&/Call is over/.test(msg())&&!q('#over').hidden);
+    live=null; q('#over').click(); await press('#na');
+    ok('after Call is over: marks and dials next',st('C')===S[3]&&log.at(-1)==='dial Fake Person E'&&!log.includes('ERROR two calls'));
+    q('#info').click(); await w(300); ok('phone details list the buttons',/Phone windows: 1/.test(msg())&&/CallIcon|Call/.test(msg())&&!/Fake Person/.test(msg()));
+  }catch(e){res.push('FAIL crashed '+e.stack)}
+  out.textContent='DONE\n'+res.join('\n');
+})();
+</script>
