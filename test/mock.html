@@ -1,11 +1,20 @@
 <!DOCTYPE html><meta charset="utf-8"><title>Mock leads page (fake people, no calls)</title>
 <div class="MuiDataGrid-virtualScroller" style="height:200px;width:900px;overflow:auto;position:relative"><div id="pad" style="position:relative"></div></div>
-<div id="lists"></div><div id="phone"></div><pre id="out">RUNNING</pre>
+<div id="lists"></div><div id="phone"></div><div id="notes"></div>
+<div id="smsw" class="react-draggable" style="position:absolute;left:-99999px;top:300px;width:300px"><b></b><button><svg data-testid="CloseIcon"></svg></button><iframe src="mock-sms.html?ringcentral-embeddable" style="width:300px;height:200px"></iframe></div><pre id="out">RUNNING</pre>
 <script>
 // Mimics what was seen on the real page: virtual rows, stable data-id, re-sort on status change, pop-up phone.
 // The live-call screen and its "Hang up" button are a GUESS.
 const S = ['NEW','1ST CONTACT ATTEMPT','2ND CONTACT ATTEMPT','3RD CONTACT ATTEMPT','NOT INTERESTED','RECYCLED'];
-const leads = Array.from({length:14},(_,i)=>({id:String(100+i),name:'Fake Person '+String.fromCharCode(65+i),status:S[2],note:'left vm'}));
+const leads = Array.from({length:14},(_,i)=>({id:String(100+i),name:'Fake Person '+String.fromCharCode(65+i),status:S[2],note:'left vm',phone:'312555'+(1001+i*11)}));
+const noteLog=[], texts=[]; let smsMode='', wrongNumber=false, keypads=0, opens=0;
+addEventListener('message',e=>{if(e.data.mock==='sent')texts.push(e.data.name+': '+e.data.text)});
+const frame=()=>smsw.querySelector('iframe').contentWindow;
+smsw.querySelector('button').onclick=()=>{smsw.style.left='-99999px'};
+function smsUI(l){smsw.querySelector('b').textContent=l.name;smsw.style.left='400px';frame().postMessage({mock:'open',keypad:(opens++,keypads-->0),mode:smsMode,lead:{name:l.name,phone:wrongNumber?'3125559999':l.phone}},'*')}
+function notesUI(l){notes.innerHTML=`<div role=dialog><h3>Lead: ${l.name}</h3><button class=x><svg data-testid=CloseIcon></svg></button><p>Na'txt</p><textarea placeholder="Add a note..."></textarea><button class=s disabled><svg data-testid=SendIcon></svg></button></div>`;
+  const d=notes.firstChild,t=d.querySelector('textarea'),s=d.querySelector('.s');t.oninput=()=>{s.disabled=!t.value};
+  s.onclick=()=>{noteLog.push(l.name+': '+t.value);const p=document.createElement('p');p.textContent=t.value;d.append(p);t.value='';s.disabled=true};d.querySelector('.x').onclick=()=>{notes.innerHTML=''}}
 leads[1].note='replied - No thank you, take me off'; leads[2].status=S[1]; leads[3].status=S[4];
 const log=[]; let live=null, noHang=false, mode='';
 const store={}; window.chrome={storage:{local:{get:async k=>({[k]:store[k]}),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
@@ -16,7 +25,8 @@ function render(){
   const f=Math.max(0,Math.floor(sc.scrollTop/H)-1);
   leads.slice(f,f+7).forEach((l,k)=>{const r=document.createElement('div');r.setAttribute('role','row');r.dataset.id=l.id;
     r.style.cssText=`position:absolute;top:${(f+k)*H}px;height:${H}px`;
-    r.innerHTML=`<span data-field=name><a>${l.name}</a></span><span data-field=status><input role=combobox aria-expanded=false value="${l.status}"><button class="MuiAutocomplete-popupIndicator">v</button></span><span data-field=generalNote>${l.note}</span><button class=ph><svg data-testid=LocalPhoneIcon></svg></button>`;
+    r.innerHTML=`<span data-field=name><button class=nt><svg data-testid=TextSnippetIcon></svg></button><a>${l.name}</a></span><span data-field=status><input role=combobox aria-expanded=false value="${l.status}"><button class="MuiAutocomplete-popupIndicator">v</button></span><span data-field=generalNote>${l.note}</span><button class=ph><svg data-testid=LocalPhoneIcon></svg></button><button class=tx><svg data-testid=QuestionAnswerRoundedIcon></svg></button>`;
+    r.querySelector('.nt').onclick=()=>notesUI(l); r.querySelector('.tx').onclick=()=>smsUI(l);
     const inp=r.querySelector('input');
     r.querySelector('.MuiAutocomplete-popupIndicator').onclick=()=>{inp.setAttribute('aria-expanded','true');inp.setAttribute('aria-controls','lb');
       lists.innerHTML='<ul id=lb role=listbox>'+S.map(s=>`<li role=option>${s.replace('<','&lt;')}</li>`).join('')+'</ul>';
@@ -27,7 +37,7 @@ function render(){
 function phoneUI(l,st){
   if(st==='live'&&mode==='notabs'){phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button><svg data-testid="CallEndIcon"></svg></button></div>`;phone.querySelector('button').onclick=()=>{log.push('hangup '+l.name);live=null;setTimeout(()=>phoneUI(l,'idle'),300)};return}
   if(st==='live'&&mode==='same') st='idle';
-  phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button class=x><svg data-testid=CloseIcon></svg></button><button>Dialer</button><button>Call Recordings</button>`+
+  phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button class=x><svg data-testid=CloseIcon></svg></button><span>To: +1 (XXX) XXX-XX${l.phone.slice(-2)} From: +1 (815) 555-0100</span><button>Dialer</button><button>Call Recordings</button>`+
     (st==='live'?(noHang?'<button title="Mystery">?</button>':'<button title="Hang up">h</button>'):`<button title="Call" ${st==='connecting'?'disabled':''}>c</button>`)+'</div>';
   phone.querySelector('.x').onclick=()=>{phone.innerHTML=''};
   if(st==='connecting') setTimeout(()=>phoneUI(l,'idle'),600);
@@ -87,7 +97,31 @@ let lastTop=0; setInterval(()=>{if(sc.scrollTop!==lastTop){lastTop=sc.scrollTop;
     ok('unrecognised live call: F8, F7 and Load all refuse',log.length===n3&&/Call is over/.test(msg())&&!q('#over').hidden);
     live=null; q('#over').click(); await press('#na');
     ok('after Call is over: marks and dials next',st('C')===S[3]&&log.at(-1)==='dial Fake Person E'&&!log.includes('ERROR two calls'));
-    q('#info').click(); await w(300); ok('phone details list the buttons',/Phone windows: 1/.test(msg())&&/CallIcon|Call/.test(msg())&&!/Fake Person/.test(msg()));
+    q('#info').click(); await w(300); ok('every no answer without a text gets the note Na',noteLog.length>10&&noteLog.every(x=>x.endsWith(': Na'))&&texts.length===0); ok('phone details list the buttons',/Phone windows: 1/.test(msg())&&/CallIcon|Call/.test(msg())&&!/Fake Person/.test(msg()));
+    // Texting
+    mode=''; const pick=v=>{q('#use').value=v;q('#use').onchange()}, field=(i,v)=>{q(i).value=v;q(i).onchange()}, auto=v=>{q('#auto').checked=v;q('#auto').onchange()};
+    const start=async n=>{live=null;phone.innerHTML='';q('#over').click();await fresh(n);store.texts={};texts.length=0;noteLog.length=0;await press('#na')};
+    const click=t=>[...R.querySelectorAll('#choice button')].find(b=>b.textContent===t).click();
+    const waitFor=async re=>{for(let i=0;i<300&&!re.test(msg());i++)await w(100);return re.test(msg())};
+    pick('Missed call'); auto(true);
+    await start(['C','E']); await press('#na'); ok('text with unfilled name is refused',/still has a blank/.test(msg())&&!texts.length&&!noteLog.length);
+    field('#me','Sam'); field('#company','Test Freight'); await press('#na');
+    ok('auto text: right lead, name filled, once',texts.length===1&&texts[0].startsWith("Fake Person C: Hey Fake, it's Sam from Test Freight."));
+    ok('texted lead gets the note Na\'txt, then status, then next dial',noteLog.join()==="Fake Person C: Na'txt"&&st('C')===S[3]&&log.at(-1)==='dial Fake Person E');
+    await start(['C']); store.texts={[id('C')]:[Date.now()]}; await press('#na'); ok('second text in 24h is skipped, note says Na',!texts.length&&noteLog.join()==='Fake Person C: Na');
+    await start(['E']); wrongNumber=true; q('#na').click(); ok('number mismatch: does not press send',await waitFor(/cannot confirm the number/)&&!texts.length);
+    click("Don't text"); await settle(); wrongNumber=false; ok("Don't text: nothing sent, note says Na",!texts.length&&noteLog.join()==='Fake Person E: Na');
+    await start(['F']); smsMode='silent'; q('#na').click(); ok('unconfirmed send asks',await waitFor(/Did it\?/)&&texts.length===1);
+    q('#pause').click(); await settle(); q('#na').click(); await waitFor(/Did it\?/); ok('retry never sends twice',texts.length===1);
+    click('It sent'); await settle(); smsMode=''; ok('answering finishes the lead',noteLog.join()==="Fake Person F: Na'txt"&&st('F')===S[3]);
+    await start(['H']); keypads=1; opens=0; await press('#na'); ok('keypad after a call: reopens and texts once',opens===2&&texts.length===1&&texts[0].startsWith('Fake Person H'));
+    await start(['I']); keypads=99; await press('#na'); ok('keypad every time: stops, nothing sent or noted',/keeps showing another screen/.test(msg())&&!texts.length&&!noteLog.length);
+    keypads=0; await press('#na'); ok('F8 then recovers by itself',texts.length===1&&noteLog.join()==="Fake Person I: Na'txt");
+    auto(false); await start(['G']); q('#na').click(); ok('manual mode waits for you',await waitFor(/press send in RingCentral/)&&!texts.length);
+    frame().postMessage({mock:'click'},'*'); await settle(); ok('manual mode notices the send',texts.length===1&&noteLog.join()==="Fake Person G: Na'txt");
+    auto(true); await start(['B']); q('#any').click(); await settle(); await press('#na'); ok('opt-out lead is never texted',!texts.length&&noteLog.join()==='Fake Person B: Na');
+    q('#tname').value='Mine'; q('#ttext').value='Hi [Name]'; q('#tnew').click(); ok('new template saved and chosen',store.sms.templates.length===4&&q('#use').value==='Mine');
+    q('#tdel').click(); ok('template deleted, falls back to no text',store.sms.templates.length===3&&q('#use').value==='');
   }catch(e){res.push('FAIL crashed '+e.stack)}
   out.textContent='DONE\n'+res.join('\n');
 })();

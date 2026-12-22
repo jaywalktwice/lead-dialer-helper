@@ -4,6 +4,14 @@
   // ---------- settings ----------
   let countdown = 3; // seconds, changed in the panel (1 to 30)
   const MAX_CALLS_24H = 3; // per lead, counting calls made with this helper
+  const MAX_TEXTS_24H = 1; // per lead, so three calls a day do not become three texts
+  const NOTE_TEXTED = "Na'txt";
+  const NOTE_NO_TEXT = 'Na';
+  const STARTER_TEMPLATES = [
+    { name: 'Missed call', text: "Hey [Name], it's [Me] from [Company]. I just tried calling about a truck driving opportunity. Please let me know the best time to call you back. Reply STOP to opt out." },
+    { name: 'Following up', text: "Hey [Name], it's [Me] from [Company]. I'm following up on driving opportunities with us. Are you still looking? If so, when is a good time to call? Reply STOP to opt out." },
+    { name: 'Quick question', text: "Hey [Name], it's [Me] from [Company]. I have a quick question about the kind of driving work you're looking for. When is a good time to call you back? Reply STOP to opt out." },
+  ];
   // A missed call moves a lead exactly one step. Leads in any other status are not called.
   const NEXT_STATUS = {
     'NEW': '1ST CONTACT ATTEMPT',
@@ -23,6 +31,10 @@
   let busy = false;
   let stopped = false;
   let marked = 0;
+  let choice = null;    // {options, pick}: waiting for an answer in the panel
+  const ownNumbers = new Set(); // caller IDs RingCentral shows on its own screens
+  let lastNumber = '';  // number of the last lead texted, to catch a window that did not switch
+  let sms = { me: '', company: '', use: '', auto: false, templates: STARTER_TEMPLATES };
 
   class Halt extends Error {}
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -80,8 +92,8 @@
 
   // ---------- recent calls (lead IDs and times only, no driver details) ----------
   // A rolling 24 hours, because a shift can run past midnight.
-  async function recentCalls() {
-    const { calls = {} } = await chrome.storage.local.get('calls');
+  async function recent(key) {
+    const calls = (await chrome.storage.local.get(key))[key] || {};
     const since = Date.now() - 24 * 60 * 60 * 1000;
     const kept = {};
     for (const [id, times] of Object.entries(calls)) {
@@ -90,10 +102,10 @@
     }
     return kept;
   }
-  async function rememberCall(id) {
-    const calls = await recentCalls();
+  async function remember(key, id) {
+    const calls = await recent(key);
     (calls[id] = calls[id] || []).push(Date.now());
-    await chrome.storage.local.set({ calls });
+    await chrome.storage.local.set({ [key]: calls });
   }
 
   // ---------- phone pop-up ----------
@@ -102,9 +114,13 @@
     return b.width > 0 && b.height > 0 && b.right > 0 && b.left > -1000;
   };
   // Any phone window on screen. The live call screen may not have the tabs the idle one has.
+  // The text window holds the RingCentral frame, so prefer a window without it.
+  const FRAME = 'iframe[src*="ringcentral-embeddable"]';
   function popup() {
-    return [...document.querySelectorAll('.react-draggable')].find(onScreen) || null;
+    const open = [...document.querySelectorAll('.react-draggable')].filter(onScreen);
+    return open.find((p) => !p.querySelector(FRAME)) || open[0] || null;
   }
+  const textWindow = () => [...document.querySelectorAll('.react-draggable')].find((p) => onScreen(p) && p.querySelector(FRAME)) || null;
   // Button names and icons only. Long numbers are masked.
   function phoneDetails() {
     const boxes = [...document.querySelectorAll('.react-draggable')].filter(onScreen);
@@ -139,6 +155,180 @@
     if (!(await until(() => !popup(), 4000))) throw new Halt('The phone pop-up did not close. Close it, then press F8.');
   }
 
+  // ---------- asking in the panel ----------
+  // Resolves with the clicked option, or with whatever `watch` returns first.
+  async function choose(text, options, watch) {
+    let picked = null;
+    choice = { options, pick: (o) => { picked = o; } };
+    say(text, true);
+    try {
+      for (;;) {
+        checkStop();
+        if (picked) return picked;
+        const w = watch && await watch();
+        if (w) return w;
+        await sleep(300);
+      }
+    } finally { choice = null; draw(); }
+  }
+
+  // ---------- texting ----------
+  const TEST = location.protocol === 'file:';
+  const RC = 'https://apps.ringcentral.com';
+  let askId = 0;
+  function ask(action, extra) {
+    const frame = document.querySelector(FRAME);
+    if (!frame) return Promise.resolve(null);
+    const id = ++askId;
+    return new Promise((resolve) => {
+      const done = (v) => { clearTimeout(timer); window.removeEventListener('message', on); resolve(v); };
+      const on = (e) => {
+        if (e.source !== frame.contentWindow || (!TEST && e.origin !== RC)) return;
+        if (e.data && e.data.ldh === 'answer' && e.data.id === id) done(e.data.result);
+      };
+      const timer = setTimeout(() => done(null), 2000);
+      window.addEventListener('message', on);
+      frame.contentWindow.postMessage({ ldh: 'ask', id, action, ...extra }, TEST ? '*' : RC);
+    });
+  }
+  async function closeText() {
+    const w = textWindow();
+    if (!w) return;
+    const s = await ask('state');
+    // Once this lead's call has ended, the keypad screen is safe to close too.
+    if (!s || s.live || !(s.composer || (cur && cur.ended))) throw new Halt('The RingCentral window is open and I cannot tell if a call is live. Close it, then press F8.');
+    w.querySelector('[data-testid=CloseIcon]').closest('button').click();
+    if (!(await until(() => !textWindow(), 4000))) throw new Halt('The text window did not close. Close it, then press F8.');
+  }
+  function firstName(full) {
+    const n = full.trim().split(/\s+/)[0] || '';
+    return n === n.toUpperCase() || n === n.toLowerCase() ? n.charAt(0).toUpperCase() + n.slice(1).toLowerCase() : n;
+  }
+  function fillTemplate(t, name) {
+    const text = t.text.replace(/\[name\]/gi, () => firstName(name)).replace(/\[me\]/gi, () => sms.me.trim() || '[Me]')
+      .replace(/\[company\]/gi, () => sms.company.trim() || '[Company]').trim();
+    if (!text) throw new Halt('That template is empty. Edit it, then press F8.');
+    if (/\[[^\]]*\]|_{2,}/.test(text)) throw new Halt('Your text still has a blank in it: "' + text + '"\nFill it in under "Text settings", then press F8.');
+    return text;
+  }
+  const template = () => sms.templates.find((t) => t.name === sms.use);
+
+  // After a call RingCentral jumps back to its keypad, which can push the text screen away. So open it again if needed.
+  // The window also shows the previous lead's number for a moment, so wait for this lead's.
+  async function openText(lead, text) {
+    let s = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      say(`Opening a text to ${lead.name}...${attempt > 1 ? ' (try ' + attempt + ')' : ''}`);
+      await closeText();
+      const idle = await ask('state');
+      if (idle && !idle.composer) idle.numbers.forEach((n) => ownNumbers.add(n));
+      const r = await findRow(lead.id);
+      if (!r) throw new Halt(`I cannot find ${lead.name} in the list, so I did not text them. Press F7 to move on.`);
+      r.querySelector('[data-testid=QuestionAnswerRoundedIcon]').closest('button').click();
+      const find = () => {
+        const m = s && s.composer && lead.last2
+          ? s.numbers.filter((n) => n.endsWith(lead.last2) && !lead.from.includes(n) && !ownNumbers.has(n)) : [];
+        return m.length === 1 ? m[0] : '';
+      };
+      const end = Date.now() + 7000;
+      let number = '';
+      while (Date.now() < end) {
+        await sleep(500);
+        checkStop();
+        s = await ask('state', { text });
+        if (find() && find() === number) break; // same answer twice in a row
+        number = find();
+      }
+      if (!s || !s.composer) continue;
+      const w = textWindow();
+      if (!w || !w.textContent.trim().startsWith(lead.name)) continue;
+      return { s, number: find() };
+    }
+    throw new Halt((s ? 'RingCentral keeps showing another screen instead of the text to ' + lead.name + '.'
+      : 'I cannot reach the RingCentral window. Refresh Spotter.') + ' Nothing was sent. Press F8 to retry.');
+  }
+
+  async function sendText(lead) {
+    const t = template();
+    if (!t || lead.noText || lead.texted === true || lead.texted === false) return;
+    if (((await recent('texts'))[lead.id] || []).length >= MAX_TEXTS_24H) { lead.texted = false; return; }
+    const text = fillTemplate(t, lead.name);
+    const sent = async () => { lead.texted = true; await remember('texts', lead.id); };
+
+    if (lead.texted !== 'maybe') {
+      const { s, number } = await openText(lead, text);
+      const sure = !!number && number !== lastNumber;
+      const filled = await ask('fill', { text });
+      if (!filled || !filled.ok) throw new Halt('I could not fill in the message. Nothing was sent. Press F8 to retry.');
+      await sleep(400);
+      checkStop();
+      const before = s.seen;
+      // Gone from the box and showing in the conversation.
+      const went = async () => {
+        const q = await ask('state', { text });
+        return q && q.composer && q.value.trim() !== text && q.seen > before && 'sent';
+      };
+
+      let pressed = false;
+      if (sms.auto && sure) {
+        lead.texted = 'maybe'; // from here on, never send again without asking
+        const p = await ask('send', { text });
+        pressed = !p || p.ok; // no reply counts as pressed
+        if (!pressed) lead.texted = undefined;
+      }
+      if (pressed) {
+        const stopAt = Date.now() + 8000;
+        while (Date.now() < stopAt) { if (await went()) { await sent(); break; } await sleep(400); }
+      } else {
+        const why = sms.auto ? (sure ? 'I cannot find the send button. ' : 'I cannot confirm the number. ') : '';
+        const a = await choose(`${why}Check the text to ${lead.name}, then press send in RingCentral. I will carry on once it goes.`,
+          ['I sent it', "Don't text"], went);
+        if (a === "Don't text") { lead.texted = false; await ask('fill', { text: '' }); } else await sent();
+      }
+      if (lead.texted === true && number) lastNumber = number;
+    }
+    if (lead.texted === 'maybe') {
+      const a = await choose(`I pressed send for ${lead.name} but cannot see that it went. Did it?`, ['It sent', 'It did not send']);
+      if (a === 'It sent') await sent(); else lead.texted = false;
+    }
+    await closeText();
+  }
+
+  // ---------- notes ----------
+  const notesDialog = (name) => [...document.querySelectorAll('[role=dialog]')]
+    .find((d) => d.textContent.includes('Lead: ' + name) && d.querySelector('textarea[placeholder^="Add a note"]'));
+  async function addNote(lead) {
+    if (lead.noted) return;
+    const note = lead.texted === true ? NOTE_TEXTED : NOTE_NO_TEXT;
+    say(`Adding note "${note}" for ${lead.name}...`);
+    if (!notesDialog(lead.name)) {
+      const r = await findRow(lead.id);
+      if (!r) throw new Halt(`I cannot find ${lead.name} in the list. Add the note yourself, then press F7.`);
+      r.querySelector('[data-field=name] [data-testid=TextSnippetIcon]').closest('button').click();
+    }
+    const d = await until(() => notesDialog(lead.name), 6000);
+    if (!d) throw new Halt(`The notes for ${lead.name} did not open. Press F8 to retry.`);
+    await sleep(1200); // let older notes load
+    const box = d.querySelector('textarea[placeholder^="Add a note"]');
+    const shown = () => d.textContent.split(note).length;
+    const before = shown();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, note);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    const icon = d.querySelector('[data-testid=SendIcon]');
+    const send = icon && icon.closest('button');
+    if (!send || !(await until(() => !send.disabled, 2000))) throw new Halt('I cannot press the note\'s send button. Press F8 to retry.');
+    send.click();
+    // React keeps the typed text out of textContent, so a higher count means a saved note.
+    const saved = await until(() => box.value.trim() === '' && shown() > before, 6000);
+    if (!saved) {
+      const a = await choose(`I cannot see the note for ${lead.name}. Is "${note}" there?`, ['It is there', 'Not there']);
+      if (a === 'Not there') throw new Halt('Note not saved. Press F8 to retry.');
+    }
+    lead.noted = true;
+    d.querySelector('[data-testid=CloseIcon]').closest('button').click();
+    if (!(await until(() => !notesDialog(lead.name), 4000))) throw new Halt('The notes window did not close. Close it, then press F8.');
+  }
+
   // ---------- lead status ----------
   async function mark(lead) {
     if (!lead.target) return;
@@ -167,7 +357,7 @@
   // ---------- dialing ----------
   async function buildQueue() {
     say('Reading your list...');
-    const calls = await recentCalls();
+    const calls = await recent('calls');
     const seen = new Map();
     await walk((r) => { const l = readRow(r); if (!seen.has(l.id)) seen.set(l.id, l); });
     const all = [...seen.values()];
@@ -180,6 +370,7 @@
   async function dialNext(approvedId) {
     for (;;) {
       checkStop();
+      await closeText();
       const p = popup();
       if (p && !isIdle(p)) throw new Halt('A call looks live. Finish it first.');
       await closePopup();
@@ -216,17 +407,22 @@
         throw new Halt(`The phone is not showing ${lead.name}, so I did not call. Close it and press F8 to retry.`);
       }
 
+      // The pop-up masks the number except its last two digits. Used to check who a text goes to.
+      const shown = [ready.innerText, ...[...ready.querySelectorAll('input')].map((i) => i.value)].join(' ');
+      const last2 = (shown.match(/X(\d{2})(?!\d)/) || [])[1] || '';
+      const from = (shown.match(/\+?1?[\s(.-]*\d{3}[\s).-]*\d{3}[\s.-]*\d{4}/g) || []).map((n) => n.replace(/\D/g, '').slice(-10));
+
       pos++;
       callButton(ready).click();
-      await rememberCall(lead.id);
+      await remember('calls', lead.id);
       const started = await until(() => { const q = popup(); return q && !isIdle(q); }, 10000);
-      const dialed = { ...lead, target: NEXT_STATUS[now.status] };
+      const dialed = { ...lead, last2, from, target: NEXT_STATUS[now.status], noText: now.note === null || OPT_OUT.test(now.note) };
       if (!started) {
         unsure = dialed;
         throw new Halt(`I cannot tell if the call to ${lead.name} is live. I will not dial again until you hang up and click "Call is over".`);
       }
       cur = dialed;
-      say(`On call: ${lead.name}\nF8 = no answer, mark ${cur.target}, next lead`);
+      say(`On call: ${lead.name}\nF8 = no answer: ${template() && !cur.noText ? 'text, ' : ''}note, mark ${cur.target}, next lead\nF7 = talked to them (add your own note and status first)`);
       return;
     }
   }
@@ -241,6 +437,7 @@
     } finally { busy = false; draw(); }
   }
   const start = () => run(async () => {
+    await closeText();
     const p = popup();
     if (p && !isIdle(p)) throw new Halt('A call looks live. Finish it first.');
     const left = await buildQueue();
@@ -251,8 +448,12 @@
     if (flagged) throw new Halt(`${flagged.name} needs a decision: "Call anyway" or "Skip".`);
     if (cur) {
       say(`No answer: ${cur.name}. Hanging up...`);
+      if (textWindow()) await closeText();
       await hangUp();
       await closePopup();
+      if (!cur.ended) { cur.ended = true; await sleep(1500); } // let RingCentral settle after the call
+      await sendText(cur);
+      await addNote(cur);
       say(`Marking ${cur.name} as ${cur.target}...`);
       await mark(cur);
       cur = null;
@@ -263,6 +464,7 @@
   const nextOnly = () => run(async () => {
     if (!queue) throw new Halt('Press "Load list" first.');
     if (flagged) throw new Halt(`${flagged.name} needs a decision: "Call anyway" or "Skip".`);
+    await closeText();
     const p = popup();
     if (p && !isIdle(p)) throw new Halt('The call looks live. Hang up first, then press F7.');
     cur = null;
@@ -298,18 +500,39 @@
     button{font:inherit;color:inherit;background:#2a3138;border:1px solid #46505a;border-radius:6px;padding:5px 9px;cursor:pointer}
     button:disabled{opacity:.4;cursor:default} button.g{background:#1f6f3f}
     .c,.t{color:#9aa5b0;margin-top:8px} .t{display:block}
-    input{font:inherit;color:#f2f4f6;background:#2a3138;border:1px solid #46505a;border-radius:6px;width:52px;padding:3px 6px} [hidden]{display:none}
+    input{font:inherit;color:#f2f4f6;background:#2a3138;border:1px solid #46505a;border-radius:6px;width:52px;padding:3px 6px}
+    select,textarea{font:inherit;color:#f2f4f6;background:#2a3138;border:1px solid #46505a;border-radius:6px;padding:3px 6px;box-sizing:border-box}
+    select{max-width:180px} textarea,.w3{width:100%;box-sizing:border-box;margin:6px 0 0} textarea{margin-bottom:6px} .w2{width:150px}
+    input[type=checkbox]{width:auto} summary{cursor:pointer;margin-top:8px} #choice{margin-top:6px} #choice:empty{display:none}
+    details[open]{max-height:45vh;overflow:auto} [hidden]{display:none}
   </style><div class="p"><div class="m" role="status"></div><div class="b">
     <button id="load">Load list</button><button id="na" class="g">No answer / call next (F8)</button>
     <button id="next">Next, don't mark (F7)</button><button id="pause">Stop (F9)</button>
     <button id="any">Call anyway</button><button id="skip">Skip</button>
-    <button id="over" class="g">Call is over</button><button id="info">Copy phone details</button></div>
-    <label class="t">Countdown before each call <input id="secs" type="number" min="1" max="30" step="1"> seconds</label><div class="c"></div></div>`;
+    <button id="over" class="g">Call is over</button><button id="info">Copy phone details</button></div><div class="b" id="choice"></div>
+    <label class="t">Text on no answer <select id="use"></select></label>
+    <label class="t">Countdown before each call <input id="secs" type="number" min="1" max="30" step="1"> seconds</label>
+    <details><summary>Text settings</summary>
+      <label class="t">Your name <input id="me" class="w2"></label>
+      <label class="t">Company <input id="company" class="w2"></label>
+      <label class="t"><input id="auto" type="checkbox"> Press send for me</label>
+      <div class="t">Edit the chosen template. [Name], [Me] and [Company] fill in by themselves.</div>
+      <input id="tname" class="w3" aria-label="Template name" placeholder="Template name">
+      <textarea id="ttext" rows="5" aria-label="Template text"></textarea>
+      <div class="b"><button id="tsave">Save</button><button id="tnew">Save as new</button><button id="tdel">Delete</button></div>
+      <div class="t" id="tmsg" role="status"></div>
+    </details><div class="c"></div></div>`;
   const $ = (s) => root.querySelector(s);
   function say(text, warn) { $('.m').textContent = text; $('.m').classList.toggle('w', !!warn); draw(); }
   function draw() {
     for (const id of ['load', 'na', 'next', 'any', 'skip']) $('#' + id).disabled = busy;
     $('#over').hidden = !unsure;
+    $('#choice').replaceChildren(...(choice ? choice.options.map((o) => {
+      const b = document.createElement('button');
+      const { pick } = choice;
+      b.textContent = o; b.className = 'g'; b.onclick = () => pick(o);
+      return b;
+    }) : []));
     $('#any').hidden = $('#skip').hidden = !flagged;
     $('.c').textContent = queue ? `${Math.min(pos, queue.length)} of ${queue.length} done, ${marked} marked` : '';
   }
@@ -326,6 +549,37 @@
   chrome.storage.local.get('countdown').then((v) => {
     if (v.countdown) { countdown = v.countdown; $('#secs').value = countdown; }
   });
+  // ---------- text settings ----------
+  const saveSms = () => chrome.storage.local.set({ sms });
+  function drawSms() {
+    const none = new Option("Don't text", '');
+    $('#use').replaceChildren(none, ...sms.templates.map((t) => new Option(t.name, t.name)));
+    if (!template()) sms.use = '';
+    $('#use').value = sms.use;
+    $('#me').value = sms.me; $('#company').value = sms.company; $('#auto').checked = sms.auto;
+    const t = template();
+    $('#tname').value = t ? t.name : ''; $('#ttext').value = t ? t.text : '';
+    $('#tsave').disabled = $('#tdel').disabled = !t;
+    $('#tmsg').textContent = '';
+  }
+  $('#use').onchange = () => { sms.use = $('#use').value; saveSms(); drawSms(); };
+  $('#me').onchange = () => { sms.me = $('#me').value; saveSms(); };
+  $('#company').onchange = () => { sms.company = $('#company').value; saveSms(); };
+  $('#auto').onchange = () => { sms.auto = $('#auto').checked; saveSms(); };
+  function saveTemplate(asNew) {
+    const name = $('#tname').value.trim(), text = $('#ttext').value.trim(), old = asNew ? null : template();
+    if (!name || !text) { $('#tmsg').textContent = 'Add a name and some text first.'; return; }
+    if (sms.templates.some((t) => t !== old && t.name === name)) { $('#tmsg').textContent = 'That name is taken.'; return; }
+    sms.templates = old ? sms.templates.map((t) => (t === old ? { name, text } : t)) : [...sms.templates, { name, text }];
+    sms.use = name;
+    saveSms(); drawSms();
+    $('#tmsg').textContent = 'Saved.';
+  }
+  $('#tsave').onclick = () => saveTemplate(false);
+  $('#tnew').onclick = () => saveTemplate(true);
+  $('#tdel').onclick = () => { sms.templates = sms.templates.filter((t) => t !== template()); sms.use = ''; saveSms(); drawSms(); };
+  chrome.storage.local.get('sms').then((v) => { if (v.sms) sms = { ...sms, ...v.sms }; drawSms(); });
+
   say('Set up your filters, then press "Load list".');
 
   const onLeads = () => location.pathname.replace(/\/$/, '').endsWith('/leads') || location.protocol === 'file:';

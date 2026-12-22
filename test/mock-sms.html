@@ -1,0 +1,22 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Mock text window (sends nothing)</title>
+<body style="margin:0;font:13px sans-serif;color:#000">
+<div>My caller ID (505) 555-0162</div><div id="compose" hidden><div>Text from (815) 555-0100</div><div>To <span id="to"></span></div><div id="thread"></div>
+<div style="display:flex;width:280px"><textarea placeholder="Type message..." style="width:220px;height:24px"></textarea><button id="go" style="width:30px" disabled>&gt;</button></div></div>
+<script>
+// Layout copied from the real compose window. How the real one behaves after sending is a GUESS.
+const threads = {}; let lead = null, mode = '';
+const t = document.querySelector('textarea'), go = document.getElementById('go');
+const draw = () => { document.getElementById('to').textContent = '+1' + lead.phone; thread.textContent = (threads[lead.name] || []).join(' | '); };
+t.addEventListener('input', () => { go.disabled = !t.value; });
+go.onclick = () => {
+  parent.postMessage({ mock: 'sent', name: lead.name, text: t.value }, '*');
+  if (mode === 'silent') return;
+  (threads[lead.name] = threads[lead.name] || []).push(t.value); t.value = ''; go.disabled = true; draw();
+};
+window.addEventListener('message', (e) => {
+  if (e.data.mock === 'open') { mode = e.data.mode; compose.hidden = !!e.data.keypad; t.value = ''; go.disabled = true;
+    const next = e.data.lead; if (!lead) lead = next; draw(); setTimeout(() => { lead = next; draw(); }, 1100); }
+  if (e.data.mock === 'click') go.click();
+});
+</script>
+<script src="../extension/sms.js"></script>
