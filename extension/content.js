@@ -19,6 +19,12 @@
     '1ST CONTACT ATTEMPT': '2ND CONTACT ATTEMPT',
     '2ND CONTACT ATTEMPT': '3RD CONTACT ATTEMPT',
   };
+  // The tick boxes in the panel.
+  const GROUPS = {
+    fresh: { label: 'Recycled / New', statuses: ['RECYCLED', 'NEW'] },
+    first: { label: '1st attempt', statuses: ['1ST CONTACT ATTEMPT'] },
+    second: { label: '2nd attempt', statuses: ['2ND CONTACT ATTEMPT'] },
+  };
   // Notes that might mean "don't call me". The helper stops and asks.
   const OPT_OUT = /no thank|not interested|\bstop\b|(do not|don'?t|dont|never) (call|contact|text)|\bdnc\b|unsubscribe|remove|take (me|him|her|them)\b|off (the |your |my |our )?list|wrong (number|person)|lawyer|attorney|\bsue\b/i;
 
@@ -31,6 +37,8 @@
   let busy = false;
   let stopped = false;
   let marked = 0;
+  let groups = Object.keys(GROUPS); // which leads to call
+  const wanted = (status) => !!NEXT_STATUS[status] && groups.some((g) => GROUPS[g].statuses.includes(status));
   let choice = null;    // {options, pick}: waiting for an answer in the panel
   const ownNumbers = new Set(); // caller IDs RingCentral shows on its own screens
   let lastNumber = '';  // number of the last lead texted, to catch a window that did not switch
@@ -371,12 +379,13 @@
 
   // ---------- dialing ----------
   async function buildQueue() {
+    if (!groups.length) throw new Halt('Tick at least one kind of lead to call.');
     say('Reading your list...');
     const calls = await recent('calls');
     const seen = new Map();
     await walk((r) => { const l = readRow(r); if (!seen.has(l.id)) seen.set(l.id, l); });
     const all = [...seen.values()];
-    queue = all.filter((l) => NEXT_STATUS[l.status] && (calls[l.id] || []).length < MAX_CALLS_24H).map(({ id, name }) => ({ id, name }));
+    queue = all.filter((l) => wanted(l.status) && (calls[l.id] || []).length < MAX_CALLS_24H).map(({ id, name }) => ({ id, name }));
     pos = 0; cur = null; flagged = null; marked = 0;
     scroller().scrollTop = 0;
     return all.length - queue.length;
@@ -395,7 +404,7 @@
       let r = await findRow(lead.id);
       if (!r) { pos++; continue; } // left the list since we started
       const now = readRow(r);
-      if (!NEXT_STATUS[now.status]) { pos++; continue; } // someone changed it
+      if (!wanted(now.status)) { pos++; continue; } // changed since loading, or unticked
 
       if (approvedId !== lead.id && (now.note === null || OPT_OUT.test(now.note))) {
         flagged = lead;
@@ -518,13 +527,14 @@
     input{font:inherit;color:#f2f4f6;background:#2a3138;border:1px solid #46505a;border-radius:6px;width:52px;padding:3px 6px}
     select,textarea{font:inherit;color:#f2f4f6;background:#2a3138;border:1px solid #46505a;border-radius:6px;padding:3px 6px;box-sizing:border-box}
     select{max-width:180px} textarea,.w3{width:100%;box-sizing:border-box;margin:6px 0 0} textarea{margin-bottom:6px} .w2{width:150px}
-    input[type=checkbox]{width:auto} summary{cursor:pointer;margin-top:8px} #choice{margin-top:6px} #choice:empty{display:none}
+    input[type=checkbox]{width:auto} summary{cursor:pointer;margin-top:8px} #groups label{display:inline-block;margin-left:8px;color:#f2f4f6} #choice{margin-top:6px} #choice:empty{display:none}
     details[open]{max-height:45vh;overflow:auto} [hidden]{display:none}
   </style><div class="p"><div class="m" role="status"></div><div class="b">
     <button id="load">Load list</button><button id="na" class="g">No answer / call next (F8)</button>
     <button id="next">Next, don't mark (F7)</button><button id="pause">Stop (F9)</button>
     <button id="any">Call anyway</button><button id="skip">Skip</button>
     <button id="over" class="g">Call is over</button><button id="info">Copy phone details</button></div><div class="b" id="choice"></div>
+    <div class="t" id="groups" role="group" aria-label="Which leads to call">Call leads marked:</div>
     <label class="t">Text on no answer <select id="use"></select></label>
     <label class="t">Countdown before each call <input id="secs" type="number" min="1" max="30" step="1"> seconds</label>
     <details><summary>Text settings</summary>
@@ -564,6 +574,24 @@
   chrome.storage.local.get('countdown').then((v) => {
     if (v.countdown) { countdown = v.countdown; $('#secs').value = countdown; }
   });
+  // ---------- which leads to call ----------
+  for (const [key, g] of Object.entries(GROUPS)) {
+    const l = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox'; box.id = 'g-' + key; box.checked = true;
+    box.onchange = () => {
+      groups = Object.keys(GROUPS).filter((k) => $('#g-' + k).checked);
+      chrome.storage.local.set({ groups });
+      if (queue && !busy && !cur && !flagged && !unsure) say('Press "Load list" to use the new choice.');
+    };
+    l.append(box, ' ' + g.label);
+    $('#groups').append(l);
+  }
+  chrome.storage.local.get('groups').then((v) => {
+    if (!Array.isArray(v.groups)) return;
+    groups = v.groups.filter((k) => GROUPS[k]);
+    for (const k of Object.keys(GROUPS)) $('#g-' + k).checked = groups.includes(k);
+  });
+
   // ---------- text settings ----------
   const saveSms = () => chrome.storage.local.set({ sms });
   function drawSms() {
