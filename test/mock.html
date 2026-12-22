@@ -7,7 +7,7 @@
 // The live-call screen and its "Hang up" button are a GUESS.
 const S = ['NEW','1ST CONTACT ATTEMPT','2ND CONTACT ATTEMPT','3RD CONTACT ATTEMPT','NOT INTERESTED','RECYCLED'];
 const leads = Array.from({length:14},(_,i)=>({id:String(100+i),name:'Fake Person '+String.fromCharCode(65+i),status:S[2],note:'left vm',phone:'312555'+(1001+i*11)}));
-const noteLog=[], texts=[]; let smsMode='', wrongNumber=false, keypads=0, opens=0;
+const noteLog=[], texts=[]; let smsMode='', wrongNumber=false, saveMs=0, ignoreMarks=0, keypads=0, opens=0;
 addEventListener('message',e=>{if(e.data.mock==='sent')texts.push(e.data.name+': '+e.data.text)});
 const frame=()=>smsw.querySelector('iframe').contentWindow;
 smsw.querySelector('button').onclick=()=>{smsw.style.left='-99999px'};
@@ -30,7 +30,7 @@ function render(){
     const inp=r.querySelector('input');
     r.querySelector('.MuiAutocomplete-popupIndicator').onclick=()=>{inp.setAttribute('aria-expanded','true');inp.setAttribute('aria-controls','lb');
       lists.innerHTML='<ul id=lb role=listbox>'+S.map(s=>`<li role=option>${s.replace('<','&lt;')}</li>`).join('')+'</ul>';
-      lists.querySelectorAll('li').forEach(o=>o.onclick=()=>{log.push(`mark ${l.name} ${o.textContent}`);l.status=o.textContent;lists.innerHTML='';render()})};
+      lists.querySelectorAll('li').forEach(o=>o.onclick=()=>{const v=o.textContent;log.push(`mark ${l.name} ${v}`);lists.innerHTML='';render();if(ignoreMarks-->0)return;const save=()=>{l.status=v;render()};saveMs?setTimeout(save,saveMs):save()})};
     r.querySelector('.ph').onclick=()=>phoneUI(l,'connecting');
     pad.append(r)});
 }
@@ -117,7 +117,11 @@ let lastTop=0; setInterval(()=>{if(sc.scrollTop!==lastTop){lastTop=sc.scrollTop;
     await start(['H']); keypads=1; opens=0; await press('#na'); ok('keypad after a call: reopens and texts once',opens===2&&texts.length===1&&texts[0].startsWith('Fake Person H'));
     await start(['I']); keypads=99; await press('#na'); ok('keypad every time: stops, nothing sent or noted',/keeps showing another screen/.test(msg())&&!texts.length&&!noteLog.length);
     keypads=0; await press('#na'); ok('F8 then recovers by itself',texts.length===1&&noteLog.join()==="Fake Person I: Na'txt");
-    auto(false); await start(['G']); q('#na').click(); ok('manual mode waits for you',await waitFor(/press send in RingCentral/)&&!texts.length);
+    pick(''); saveMs=5000; await start(['J','K']); let n4=log.length; await press('#na'); saveMs=0;
+    ok('slow save: waits, marks once, dials next without another F8',st('J')===S[3]&&log.slice(n4).filter(x=>x.startsWith('mark')).length===1&&log.at(-1)==='dial Fake Person K'&&/1 marked/.test(q('.c').textContent));
+    await start(['J','K']); ignoreMarks=1; await press('#na'); ok('missed click: picks the status again by itself',st('J')===S[3]&&log.at(-1)==='dial Fake Person K');
+    await start(['J','K']); ignoreMarks=99; await press('#na'); ignoreMarks=0; ok('status never changes: stops, no next dial',/did not change/.test(msg())&&log.at(-1).startsWith('mark Fake Person J'));
+    pick('Missed call'); auto(false); await start(['G']); q('#na').click(); ok('manual mode waits for you',await waitFor(/press send in RingCentral/)&&!texts.length);
     frame().postMessage({mock:'click'},'*'); await settle(); ok('manual mode notices the send',texts.length===1&&noteLog.join()==="Fake Person G: Na'txt");
     auto(true); await start(['B']); q('#any').click(); await settle(); await press('#na'); ok('opt-out lead is never texted',!texts.length&&noteLog.join()==='Fake Person B: Na');
     q('#tname').value='Mine'; q('#ttext').value='Hi [Name]'; q('#tnew').click(); ok('new template saved and chosen',store.sms.templates.length===4&&q('#use').value==='Mine');

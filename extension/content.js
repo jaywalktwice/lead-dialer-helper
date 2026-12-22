@@ -330,8 +330,22 @@
   }
 
   // ---------- lead status ----------
-  async function mark(lead) {
-    if (!lead.target) return;
+  // Spotter can take a few seconds to save, so keep looking instead of checking once.
+  async function statusChanged(lead, ms) {
+    const end = Date.now() + ms;
+    let gone = 0;
+    do {
+      await sleep(400);
+      const r = await findRow(lead.id);
+      // A lead can leave the list after the change if the page is filtered by status.
+      // Look twice, because rows also vanish for a moment while the list reloads.
+      if (!r) { if (++gone >= 2) return true; continue; }
+      gone = 0;
+      if (statusInput(r).value.trim() === lead.target) return true;
+    } while (Date.now() < end);
+    return false;
+  }
+  async function pickStatus(lead) {
     const r = await findRow(lead.id);
     if (!r) throw new Halt(`I cannot find ${lead.name} in the list. Set the status yourself, then press F7 to move on.`);
     const input = statusInput(r);
@@ -345,13 +359,14 @@
     }, 4000);
     if (!option) throw new Halt(`I cannot find "${lead.target}" in the status list. Set it yourself, then press F7.`);
     option.click();
-    await sleep(1200); // let Spotter save and re-sort
-    const after = await findRow(lead.id);
-    // A lead can leave the list after the change if the page is filtered by status.
-    if (after && statusInput(after).value.trim() !== lead.target) {
-      throw new Halt(`${lead.name} did not change to ${lead.target}. Check it, then press F8 to retry or F7 to move on.`);
+  }
+  async function mark(lead) {
+    if (!lead.target) return;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await pickStatus(lead);
+      if (await statusChanged(lead, 8000)) { marked++; return; }
     }
-    marked++;
+    throw new Halt(`${lead.name} did not change to ${lead.target}. Check it, then press F8 to retry or F7 to move on.`);
   }
 
   // ---------- dialing ----------
