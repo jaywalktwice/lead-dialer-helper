@@ -27,6 +27,8 @@ Set your filters, keep the General Notes column visible, tick which leads to cal
 
 Each no answer moves a lead one step: New or Recycled to 1st, 1st to 2nd, 2nd to 3rd. Leads in any other status are not called.
 
+Drag the panel by its top bar to move it, or press **Minimise** to shrink it. The keys still work while it is small.
+
 ## Texts and notes
 
 Pick a template next to **Text on no answer**, or leave it on "Don't text". Under **Text settings** you can set your name and company, and edit, add or delete templates. `[Name]`, `[Me]` and `[Company]` fill in by themselves.

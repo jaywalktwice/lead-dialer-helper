@@ -17,7 +17,7 @@ function notesUI(l){notes.innerHTML=`<div role=dialog><h3>Lead: ${l.name}</h3><b
   s.onclick=()=>{noteLog.push(l.name+': '+t.value);const p=document.createElement('p');p.textContent=t.value;d.append(p);t.value='';s.disabled=true};d.querySelector('.x').onclick=()=>{notes.innerHTML=''}}
 leads[1].note='replied - No thank you, take me off'; leads[2].status=S[1]; leads[3].status=S[4];
 const log=[]; let live=null, noHang=false, mode='';
-const store={}; window.chrome={storage:{local:{get:async k=>({[k]:store[k]}),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
+const store={}; window.chrome={storage:{local:{get:async k=>Object.fromEntries([].concat(k).map(x=>[x,store[x]])),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
 const sc=document.querySelector('.MuiDataGrid-virtualScroller'), H=40;
 function render(){
   leads.sort((a,b)=>S.indexOf(a.status)-S.indexOf(b.status)||a.id-b.id);
@@ -121,6 +121,14 @@ let lastTop=0; setInterval(()=>{if(sc.scrollTop!==lastTop){lastTop=sc.scrollTop;
     ok('slow save: waits, marks once, dials next without another F8',st('J')===S[3]&&log.slice(n4).filter(x=>x.startsWith('mark')).length===1&&log.at(-1)==='dial Fake Person K'&&/1 marked/.test(q('.c').textContent));
     await start(['J','K']); ignoreMarks=1; await press('#na'); ok('missed click: picks the status again by itself',st('J')===S[3]&&log.at(-1)==='dial Fake Person K');
     await start(['J','K']); ignoreMarks=99; await press('#na'); ignoreMarks=0; ok('status never changes: stops, no next dial',/did not change/.test(msg())&&log.at(-1).startsWith('mark Fake Person J'));
+    const P=q('.p'), hd=q('.h'), ev=(t,ty,x,y)=>t.dispatchEvent(new PointerEvent(ty,{clientX:x,clientY:y,button:0,bubbles:true,composed:true,cancelable:true}));
+    const drag=async(x,y)=>{const b=P.getBoundingClientRect();ev(hd,'pointerdown',b.left+5,b.top+5);ev(window,'pointermove',x+5,y+5);ev(window,'pointerup',x+5,y+5);await w(100);return P.getBoundingClientRect()};
+    let b=await drag(60,20); ok('panel can be dragged',Math.round(b.left)===60&&Math.round(b.top)===20&&store.spot.x===60);
+    b=await drag(5000,5000); ok('panel cannot leave the screen',b.right<=innerWidth+1&&b.bottom<=innerHeight+1&&b.top>=0);
+    ev(window,'pointermove',10,10); ok('panel stays put after letting go',P.getBoundingClientRect().left===b.left);
+    q('#min').click(); await w(100); ok('minimise hides the controls, keeps the message',q('#body').offsetHeight===0&&q('.m').offsetHeight>0&&P.offsetHeight<b.height&&store.min===true);
+    q('#min').click(); await w(100); b=P.getBoundingClientRect(); ok('opening again stays on screen',q('#body').offsetHeight>0&&b.bottom<=innerHeight+1);
+    q('#min').click(); await start(['B']); ok('opens by itself when it needs an answer',!q('#any').hidden&&q('#any').offsetHeight>0); await press('#skip');
     const tick=(k,v)=>{q('#g-'+k).checked=v;q('#g-'+k).onchange()}, set3=()=>{leads.find(l=>l.name==='Fake Person J').status='RECYCLED';leads.find(l=>l.name==='Fake Person K').status=S[1];leads.find(l=>l.name==='Fake Person L').status=S[2];render()};
     await start([]); set3(); await press('#load'); ok('all ticked: loads all three kinds',/^3 to call/.test(msg()));
     tick('fresh',false); tick('second',false); await press('#load'); ok('only 1st attempt ticked: loads one',/^1 to call/.test(msg())&&store.groups.join()==='first');

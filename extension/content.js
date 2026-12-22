@@ -527,9 +527,12 @@
     input{font:inherit;color:#f2f4f6;background:#2a3138;border:1px solid #46505a;border-radius:6px;width:52px;padding:3px 6px}
     select,textarea{font:inherit;color:#f2f4f6;background:#2a3138;border:1px solid #46505a;border-radius:6px;padding:3px 6px;box-sizing:border-box}
     select{max-width:180px} textarea,.w3{width:100%;box-sizing:border-box;margin:6px 0 0} textarea{margin-bottom:6px} .w2{width:150px}
-    input[type=checkbox]{width:auto} summary{cursor:pointer;margin-top:8px} #groups label{display:inline-block;margin-left:8px;color:#f2f4f6} #choice{margin-top:6px} #choice:empty{display:none}
+    input[type=checkbox]{width:auto} summary{cursor:pointer;margin-top:8px} .p{box-sizing:border-box;max-height:calc(100vh - 16px);overflow:auto}
+    .h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;cursor:move;user-select:none;touch-action:none;color:#9aa5b0}
+    #groups label{display:inline-block;margin-left:8px;color:#f2f4f6} #choice{margin-top:6px} #choice:empty{display:none}
     details[open]{max-height:45vh;overflow:auto} [hidden]{display:none}
-  </style><div class="p"><div class="m" role="status"></div><div class="b">
+  </style><div class="p"><div class="h" title="Drag to move"><span>Lead Dialer</span><button id="min" aria-expanded="true">Minimise</button></div>
+    <div class="m" role="status"></div><div id="body"><div class="b">
     <button id="load">Load list</button><button id="na" class="g">No answer / call next (F8)</button>
     <button id="next">Next, don't mark (F7)</button><button id="pause">Stop (F9)</button>
     <button id="any">Call anyway</button><button id="skip">Skip</button>
@@ -546,10 +549,19 @@
       <textarea id="ttext" rows="5" aria-label="Template text"></textarea>
       <div class="b"><button id="tsave">Save</button><button id="tnew">Save as new</button><button id="tdel">Delete</button></div>
       <div class="t" id="tmsg" role="status"></div>
-    </details><div class="c"></div></div>`;
+    </details></div><div class="c"></div></div>`;
   const $ = (s) => root.querySelector(s);
+  let spot = null;  // where it was dragged to
+  let min = false;
+  function minimise(on) {
+    min = on;
+    $('#body').hidden = on;
+    $('#min').textContent = on ? 'Open' : 'Minimise';
+    $('#min').setAttribute('aria-expanded', String(!on));
+  }
   function say(text, warn) { $('.m').textContent = text; $('.m').classList.toggle('w', !!warn); draw(); }
   function draw() {
+    if (min && (flagged || choice || unsure)) minimise(false); // its buttons are needed
     for (const id of ['load', 'na', 'next', 'any', 'skip']) $('#' + id).disabled = busy;
     $('#over').hidden = !unsure;
     $('#choice').replaceChildren(...(choice ? choice.options.map((o) => {
@@ -622,6 +634,42 @@
   $('#tnew').onclick = () => saveTemplate(true);
   $('#tdel').onclick = () => { sms.templates = sms.templates.filter((t) => t !== template()); sms.use = ''; saveSms(); drawSms(); };
   chrome.storage.local.get('sms').then((v) => { if (v.sms) sms = { ...sms, ...v.sms }; drawSms(); });
+
+  // ---------- moving and minimising ----------
+  const panel = $('.p');
+  function keepOnScreen() {
+    if (!spot) return;
+    const x = Math.max(0, Math.min(spot.x, innerWidth - panel.offsetWidth));
+    const y = Math.max(0, Math.min(spot.y, innerHeight - panel.offsetHeight));
+    Object.assign(panel.style, { left: x + 'px', top: y + 'px', bottom: 'auto' });
+  }
+  $('.h').addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    const b = panel.getBoundingClientRect(), dx = e.clientX - b.left, dy = e.clientY - b.top;
+    try { $('.h').setPointerCapture(e.pointerId); } catch { /* still works without it */ }
+    const move = (m) => { spot = { x: m.clientX - dx, y: m.clientY - dy }; keepOnScreen(); };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (!spot) return;
+      const r = panel.getBoundingClientRect();
+      spot = { x: r.left, y: r.top };
+      chrome.storage.local.set({ spot });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    e.preventDefault();
+  });
+  $('#min').onclick = () => { minimise(!min); chrome.storage.local.set({ min }); };
+  window.addEventListener('resize', keepOnScreen);
+  new ResizeObserver(keepOnScreen).observe(panel);
+  chrome.storage.local.get(['spot', 'min']).then((v) => {
+    if (v.spot) spot = v.spot;
+    if (v.min && !flagged && !choice && !unsure) minimise(true);
+    keepOnScreen();
+  });
 
   say('Set up your filters, then press "Load list".');
 
