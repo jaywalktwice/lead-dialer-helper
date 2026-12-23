@@ -18,7 +18,7 @@ function notesUI(l){if(deadNotes-->0)return;notes.innerHTML=`<div role=dialog><h
   s.onclick=()=>{noteLog.push(l.name+': '+t.value);const p=document.createElement('p');p.textContent=t.value;d.append(p);t.value='';s.disabled=true;if(onNote)onNote()};d.querySelector('.x').onclick=()=>{notes.innerHTML=''}}
 leads[1].note='replied - No thank you, take me off'; leads[2].status=S[1]; leads[3].status=S[4];
 const log=[]; let live=null, noHang=false, mode='';
-const store={stopCheck:false}; window.chrome={storage:{local:{get:async k=>Object.fromEntries([].concat(k).map(x=>[x,store[x]])),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
+const store={}; window.chrome={storage:{local:{get:async k=>Object.fromEntries([].concat(k).map(x=>[x,store[x]])),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
 const sc=document.querySelector('.MuiDataGrid-virtualScroller'), H=40;
 function render(){
   leads.sort((a,b)=>S.indexOf(a.status)-S.indexOf(b.status)||a.id-b.id);
@@ -194,6 +194,7 @@ let last=''; setInterval(()=>{if(pull!==null&&sc.scrollTop!==pull)sc.scrollTop=p
     // STOP replies
     const chk=v=>{q('#stopc').checked=v;q('#stopc').onchange()}, L=n=>leads.find(l=>l.name==='Fake Person '+n);
     const go=async n=>{live=null;phone.innerHTML='';q('#over').click();await fresh(n);store.texts={};texts.length=0;noteLog.length=0;n4=log.length};
+    ok('STOP check before calls is off unless chosen',!q('#stopc').checked); await go(['G']); L('G').out=true; opens=0; await press('#na'); ok('off: calls straight away, text window not opened',opens===0&&lastDial('G')); L('G').out=false;
     chk(true); ok('STOP check setting is saved',store.stopCheck===true);
     await go(['G','H']); L('G').out=true; await press('#na'); ok('STOP reply: noted, marked not interested, never called, next lead called',st('G')===S[4]&&noteLog.join()==='Fake Person G: Replied STOP, opted out of texts'&&log.slice(n4).join()==='mark Fake Person G NOT INTERESTED,dial Fake Person H'&&!texts.length&&st('H')===S[2]);
     L('G').out=false; await go(['G','H']); L('H').out=true; await press('#na'); ok('lead before a STOP lead is called as normal',lastDial('G')&&!noteLog.length); await press('#na'); ok('then the STOP lead is marked, list ends',st('G')===S[3]&&st('H')===S[4]&&/1 of them replied STOP/.test(msg())&&!log.slice(n4).includes('dial Fake Person H'));

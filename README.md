@@ -42,7 +42,7 @@ When someone answers, press **They answered (F6)**, type your note and pick a st
 
 ## STOP replies
 
-Before calling a 1st or 2nd attempt lead, the extension opens the text window and looks for RingCentral's own "This recipient has opted out" notice, which appears once someone has replied STOP. If it is there and the number matches the phone window, the lead gets a note, is marked NOT INTERESTED and is not called. If it cannot tell, it asks you. The same notice also blocks a text after a no answer. You can turn the check before calls off in the panel.
+Tick **Before 1st and 2nd attempts, check for a STOP reply** to turn this on. It is off by default because it adds a few seconds per lead. Before calling a 1st or 2nd attempt lead, the extension then opens the text window and looks for RingCentral's own "This recipient has opted out" notice, which appears once someone has replied STOP. If it is there and the number matches the phone window, the lead gets a note, is marked NOT INTERESTED and is not called. If it cannot tell, it asks you. Even with the check off, the same notice blocks a text after a no answer, and the lead is marked the same way.
 
 It does not read the conversation, so a reply like "please leave me alone" is not caught.
 

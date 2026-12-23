@@ -47,7 +47,7 @@
   let statuses = [];    // every status Spotter offers, read from its own menu
   let choice = null;    // {options, pick}: waiting for an answer in the panel
   const ownNumbers = new Set(); // caller IDs RingCentral shows on its own screens
-  let stopCheck = true; // before 1st and 2nd attempts, look for a STOP reply
+  let stopCheck = false; // before 1st and 2nd attempts, look for a STOP reply (adds a few seconds per lead)
   let last = { id: '', number: '' }; // last lead shown in the text window, to catch a window that did not switch
   let sms = { me: '', company: '', use: '', auto: false, templates: STARTER_TEMPLATES };
 
@@ -842,7 +842,7 @@
       <label class="t">Status <select id="astatus"></select></label>
       <div class="b" style="margin-top:8px"><button id="asave" class="g">Save and call next</button><button id="acancel">Cancel</button></div></div>
     <div class="t" id="groups" role="group" aria-label="Which leads to call">Call leads marked:</div>
-    <label class="t"><input id="stopc" type="checkbox" checked> Before 1st and 2nd attempts, check for a STOP reply</label>
+    <label class="t"><input id="stopc" type="checkbox"> Before 1st and 2nd attempts, check for a STOP reply (slower)</label>
     <label class="t">Text on no answer <select id="use"></select></label>
     <label class="t">Countdown before each call <input id="secs" type="number" min="1" max="30" step="1"> seconds</label>
     <details><summary>Text settings</summary>
@@ -903,7 +903,7 @@
     if (v.countdown) { countdown = v.countdown; $('#secs').value = countdown; }
   });
   $('#stopc').onchange = () => { stopCheck = $('#stopc').checked; chrome.storage.local.set({ stopCheck }); };
-  chrome.storage.local.get('stopCheck').then((v) => { if (v.stopCheck === false) { stopCheck = false; $('#stopc').checked = false; } });
+  chrome.storage.local.get('stopCheck').then((v) => { if (v.stopCheck === true) { stopCheck = true; $('#stopc').checked = true; } });
   // ---------- which leads to call ----------
   for (const [key, g] of Object.entries(GROUPS)) {
     const l = document.createElement('label'), box = document.createElement('input');
