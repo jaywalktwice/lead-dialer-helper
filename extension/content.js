@@ -37,6 +37,7 @@
   let busy = false;
   let stopped = false;
   let marked = 0;
+  let missing = 0;      // leads that left the list before their turn
   let groups = Object.keys(GROUPS); // which leads to call
   const wanted = (status) => !!NEXT_STATUS[status] && groups.some((g) => GROUPS[g].statuses.includes(status));
   let choice = null;    // {options, pick}: waiting for an answer in the panel
@@ -45,6 +46,7 @@
   let sms = { me: '', company: '', use: '', auto: false, templates: STARTER_TEMPLATES };
 
   class Halt extends Error {}
+  class Retry extends Halt {} // safe to try the same step again without asking
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const checkStop = () => { if (stopped) throw new Halt('Paused.'); };
   async function until(fn, ms) {
@@ -56,6 +58,29 @@
       await sleep(100);
     }
   }
+
+  // Spotter reloads the list and redraws its windows on its own, so a step can fail and then work a moment later.
+  // Every step skips what is already done, and nothing is sent, saved or dialed twice by trying again.
+  async function step(fn) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await fn(); } catch (e) {
+        note(e);
+        if ((e instanceof Halt && !(e instanceof Retry)) || attempt === 4) throw e;
+        await sleep(1500);
+        checkStop();
+      }
+    }
+  }
+  // The last few problems, for bug reports. Names, quotes and numbers are taken out.
+  const problems = [];
+  function note(e) {
+    let t = e.message;
+    for (const l of [cur, unsure, flagged, ...(queue || [])]) if (l && l.name) t = t.split(l.name).join('[lead]');
+    t = t.replace(/"[^"]*"/g, '"..."').replace(/\+?\d[\d\s().-]{5,}\d/g, '#');
+    problems.push(new Date().toTimeString().slice(0, 8) + ' ' + t + (e instanceof Halt ? '' : ' ' + ((e.stack || '').match(/content\.js:\d+/) || [''])[0]));
+    if (problems.length > 15) problems.shift();
+  }
+  const tidy = (t) => t.replace(/\s+/g, ' ').trim();
 
   // ---------- leads table ----------
   const rows = () => [...document.querySelectorAll('[role=row][data-id]')];
@@ -70,7 +95,7 @@
     const input = statusInput(r);
     return {
       id: r.dataset.id,
-      name: link ? link.textContent.trim() : '',
+      name: link ? tidy(link.textContent) : '',
       status: input ? input.value.trim() : '',
       note: note ? note.textContent.trim() : null, // null means the column is not visible
     };
@@ -79,10 +104,13 @@
   // The table only renders the rows near the screen, so walk down it.
   async function walk(visit) {
     const s = scroller();
-    if (!s) throw new Halt('I cannot find the leads table on this page.');
+    if (!s) throw new Retry('I cannot find the leads table on this page.');
+    await until(() => rows().length, 8000); // empty while the list reloads
     s.scrollTop = 0;
+    s.scrollLeft = 0; // columns off to the side are not on the page either
     await sleep(250);
     for (;;) {
+      await until(() => rows().length && rows().every(statusInput), 5000); // let rows finish loading
       for (const r of rows()) if (visit(r)) return true;
       if (s.scrollTop + s.clientHeight >= s.scrollHeight - 2) return false;
       const before = s.scrollTop;
@@ -92,10 +120,27 @@
     }
   }
   async function findRow(id) {
-    if (!rowById(id)) await walk((r) => r.dataset.id === id);
+    // Look twice before saying it is gone, because the list may be reloading.
+    for (let look = 1; look <= 2 && !rowById(id); look++) {
+      if (look === 2) await sleep(2000);
+      await walk((r) => r.dataset.id === id);
+    }
     const r = rowById(id);
-    if (r) { r.scrollIntoView({ block: 'nearest' }); await sleep(150); }
-    return rowById(id) || null;
+    if (!r) return null;
+    r.scrollIntoView({ block: 'nearest' });
+    if (scroller()) scroller().scrollLeft = 0;
+    await sleep(150);
+    // A row can be there before its status box is, for example while the list refreshes.
+    await until(() => { const x = rowById(id); return !x || statusInput(x); }, 8000);
+    const ready = rowById(id);
+    if (ready && !statusInput(ready)) throw new Retry('I cannot see the Lead Status column. Make sure it is showing, then press F8.');
+    return ready || null;
+  }
+  function rowButton(r, icon, what) {
+    const i = r.querySelector(`[data-testid=${icon}]`);
+    const b = i && i.closest('button');
+    if (!b) throw new Retry(`I cannot find the ${what} button on this lead. Wait a moment, then press F8.`);
+    return b;
   }
 
   // ---------- recent calls (lead IDs and times only, no driver details) ----------
@@ -144,6 +189,8 @@
     b.querySelector('[data-testid^=CallEnd]') || /hang\s*up|end call|^end$/i.test(label(b)));
 
   async function hangUp() {
+    // The call may end by itself, or the window may still be drawing its buttons.
+    await until(() => { const q = popup(); return !q || isIdle(q) || hangUpButton(q); }, 4000);
     const p = popup();
     if (!p || isIdle(p)) return;
     const b = hangUpButton(p);
@@ -160,7 +207,7 @@
     if (!p) return;
     if (!isIdle(p)) throw new Halt('A call looks live, so I left the phone open.');
     p.querySelector('[data-testid=CloseIcon]').closest('button').click();
-    if (!(await until(() => !popup(), 4000))) throw new Halt('The phone pop-up did not close. Close it, then press F8.');
+    if (!(await until(() => !popup(), 4000))) throw new Retry('The phone pop-up did not close. Close it, then press F8.');
   }
 
   // ---------- asking in the panel ----------
@@ -202,11 +249,16 @@
   async function closeText() {
     const w = textWindow();
     if (!w) return;
-    const s = await ask('state');
     // Once this lead's call has ended, the keypad screen is safe to close too.
-    if (!s || s.live || !(s.composer || (cur && cur.ended))) throw new Halt('The RingCentral window is open and I cannot tell if a call is live. Close it, then press F8.');
+    let safe = false;
+    for (let i = 0; i < 6 && !safe; i++) {
+      if (i) await sleep(500);
+      const s = await ask('state');
+      safe = !!s && !s.live && (s.composer || !!(cur && cur.ended));
+    }
+    if (!safe) throw new Halt('The RingCentral window is open and I cannot tell if a call is live. Close it, then press F8.');
     w.querySelector('[data-testid=CloseIcon]').closest('button').click();
-    if (!(await until(() => !textWindow(), 4000))) throw new Halt('The text window did not close. Close it, then press F8.');
+    if (!(await until(() => !textWindow(), 4000))) throw new Retry('The text window did not close. Close it, then press F8.');
   }
   function firstName(full) {
     const n = full.trim().split(/\s+/)[0] || '';
@@ -232,7 +284,7 @@
       if (idle && !idle.composer) idle.numbers.forEach((n) => ownNumbers.add(n));
       const r = await findRow(lead.id);
       if (!r) throw new Halt(`I cannot find ${lead.name} in the list, so I did not text them. Press F7 to move on.`);
-      r.querySelector('[data-testid=QuestionAnswerRoundedIcon]').closest('button').click();
+      rowButton(r, 'QuestionAnswerRoundedIcon', 'text').click();
       const find = () => {
         const m = s && s.composer && lead.last2
           ? s.numbers.filter((n) => n.endsWith(lead.last2) && !lead.from.includes(n) && !ownNumbers.has(n)) : [];
@@ -249,7 +301,7 @@
       }
       if (!s || !s.composer) continue;
       const w = textWindow();
-      if (!w || !w.textContent.trim().startsWith(lead.name)) continue;
+      if (!w || !tidy(w.textContent).startsWith(lead.name)) continue;
       return { s, number: find() };
     }
     throw new Halt((s ? 'RingCentral keeps showing another screen instead of the text to ' + lead.name + '.'
@@ -261,13 +313,13 @@
     if (!t || lead.noText || lead.texted === true || lead.texted === false) return;
     if (((await recent('texts'))[lead.id] || []).length >= MAX_TEXTS_24H) { lead.texted = false; return; }
     const text = fillTemplate(t, lead.name);
-    const sent = async () => { lead.texted = true; await remember('texts', lead.id); };
+    const sent = async () => { lead.texted = true; await remember('texts', lead.id).catch(note); };
 
     if (lead.texted !== 'maybe') {
       const { s, number } = await openText(lead, text);
       const sure = !!number && number !== lastNumber;
       const filled = await ask('fill', { text });
-      if (!filled || !filled.ok) throw new Halt('I could not fill in the message. Nothing was sent. Press F8 to retry.');
+      if (!filled || !filled.ok) throw new Retry('I could not fill in the message. Nothing was sent. Press F8 to retry.');
       await sleep(400);
       checkStop();
       const before = s.seen;
@@ -304,77 +356,133 @@
 
   // ---------- notes ----------
   const notesDialog = (name) => [...document.querySelectorAll('[role=dialog]')]
-    .find((d) => d.textContent.includes('Lead: ' + name) && d.querySelector('textarea[placeholder^="Add a note"]'));
+    .find((d) => tidy(d.textContent).includes('Lead: ' + name) && d.querySelector('textarea[placeholder^="Add a note"]'));
   async function addNote(lead) {
-    if (lead.noted) return;
+    if (lead.noted === true) return closeNotes(lead);
     const note = lead.texted === true ? NOTE_TEXTED : NOTE_NO_TEXT;
     say(`Adding note "${note}" for ${lead.name}...`);
     if (!notesDialog(lead.name)) {
       const r = await findRow(lead.id);
       if (!r) throw new Halt(`I cannot find ${lead.name} in the list. Add the note yourself, then press F7.`);
-      r.querySelector('[data-field=name] [data-testid=TextSnippetIcon]').closest('button').click();
+      rowButton(r, 'TextSnippetIcon', 'notes').click();
     }
-    const d = await until(() => notesDialog(lead.name), 6000);
-    if (!d) throw new Halt(`The notes for ${lead.name} did not open. Press F8 to retry.`);
+    if (!(await until(() => notesDialog(lead.name), 6000))) throw new Retry(`The notes for ${lead.name} did not open. Press F8 to retry.`);
     await sleep(1200); // let older notes load
+    const d = notesDialog(lead.name);
+    if (!d) throw new Retry(`The notes for ${lead.name} closed by themselves. Press F8 to retry.`);
     const box = d.querySelector('textarea[placeholder^="Add a note"]');
-    const shown = () => d.textContent.split(note).length;
-    const before = shown();
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, note);
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    const icon = d.querySelector('[data-testid=SendIcon]');
-    const send = icon && icon.closest('button');
-    if (!send || !(await until(() => !send.disabled, 2000))) throw new Halt('I cannot press the note\'s send button. Press F8 to retry.');
-    send.click();
     // React keeps the typed text out of textContent, so a higher count means a saved note.
-    const saved = await until(() => box.value.trim() === '' && shown() > before, 6000);
+    const shown = () => { const x = notesDialog(lead.name); return x ? x.textContent.split(note).length : 0; };
+    if (lead.noted !== 'maybe') { // from the press on, never save a second note without asking
+      lead.notesBefore = shown();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, note);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      const send = await until(() => {
+        const icon = d.querySelector('[data-testid=SendIcon]'), b = icon && icon.closest('button');
+        return b && !b.disabled && b;
+      }, 2000);
+      if (!send) throw new Retry('I cannot press the note\'s send button. Press F8 to retry.');
+      lead.noted = 'maybe';
+      send.click();
+    }
+    const saved = await until(() => shown() > lead.notesBefore, 6000);
     if (!saved) {
       const a = await choose(`I cannot see the note for ${lead.name}. Is "${note}" there?`, ['It is there', 'Not there']);
-      if (a === 'Not there') throw new Halt('Note not saved. Press F8 to retry.');
+      if (a === 'Not there') { lead.noted = false; throw new Halt('Note not saved. Press F8 to retry.'); }
     }
     lead.noted = true;
+    await closeNotes(lead);
+  }
+  async function closeNotes(lead) {
+    const d = notesDialog(lead.name);
+    if (!d) return;
     d.querySelector('[data-testid=CloseIcon]').closest('button').click();
-    if (!(await until(() => !notesDialog(lead.name), 4000))) throw new Halt('The notes window did not close. Close it, then press F8.');
+    if (!(await until(() => !notesDialog(lead.name), 4000))) throw new Retry('The notes window did not close. Close it, then press F8.');
   }
 
   // ---------- lead status ----------
-  // Spotter can take a few seconds to save, so keep looking instead of checking once.
-  async function statusChanged(lead, ms) {
+  // Spotter saves a status with a request to .../leads/<id>/ and refreshes the list separately, sometimes much later.
+  // So the save's own result counts, not only what the list shows. Only the address, time and result code are read.
+  const saves = new Map(); // lead id -> {at, code}
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      const m = /\/leads\/(\d+)\/(?:\?|$)/.exec(e.name);
+      if (m && e.responseStatus) saves.set(m[1], { at: e.startTime, code: e.responseStatus });
+    }
+  }).observe({ type: 'resource' });
+  // Saved, but the list may still show the old status.
+  const savedStatus = new Map(); // lead id -> {from, to, until}
+  function statusOf(l) {
+    const s = savedStatus.get(l.id);
+    if (!s) return l.status;
+    if (!l.status) return s.to; // still loading
+    if (l.status === s.from && Date.now() < s.until) return s.to;
+    savedStatus.delete(l.id); // the list has caught up
+    return l.status;
+  }
+
+  // Only the save itself, or the new status in the list, counts. A lead that is not in the list proves nothing.
+  async function statusChanged(lead, since, ms) {
     const end = Date.now() + ms;
-    let gone = 0;
+    let shownAt = 0;
     do {
-      await sleep(400);
-      const r = await findRow(lead.id);
-      // A lead can leave the list after the change if the page is filtered by status.
-      // Look twice, because rows also vanish for a moment while the list reloads.
-      if (!r) { if (++gone >= 2) return true; continue; }
-      gone = 0;
-      if (statusInput(r).value.trim() === lead.target) return true;
+      await sleep(300);
+      const save = saves.get(lead.id);
+      if (save && save.at >= since) {
+        if (save.code < 300) return 'saved';
+        saves.delete(lead.id);
+        if (save.code >= 500 || save.code === 429 || save.code === 408) return ''; // busy: try again
+        throw new Halt(`Spotter did not accept the status change for ${lead.name} (error ${save.code}). Check it, then press F8 to retry or F7 to move on.`);
+      }
+      // The list can show the new status before the save is in, so give the save a moment to answer.
+      const there = rows().some((r) => r.dataset.id === lead.id && statusInput(r) && statusInput(r).value.trim() === lead.target);
+      if (!there) shownAt = 0;
+      else if (!shownAt) shownAt = Date.now();
+      else if (Date.now() - shownAt > 2500) return 'shown';
     } while (Date.now() < end);
-    return false;
+    return '';
+  }
+  // Saving a note makes the list redraw, which closes an open menu. Wait until the lead's row holds still.
+  async function steadyRow(id) {
+    const end = Date.now() + 8000;
+    let input = null, since = 0;
+    while (Date.now() < end) {
+      const r = rowById(id) || await findRow(id);
+      if (!r) return null;
+      const now = statusInput(r);
+      if (!now || now !== input) { input = now; since = Date.now(); } else if (Date.now() - since >= 600) break;
+      await sleep(100);
+    }
+    return findRow(id);
   }
   async function pickStatus(lead) {
-    const r = await findRow(lead.id);
-    if (!r) throw new Halt(`I cannot find ${lead.name} in the list. Set the status yourself, then press F7 to move on.`);
+    const r = await steadyRow(lead.id);
+    if (!r) throw new Retry(`I cannot find ${lead.name} in the list, so I could not confirm the status. Check it says ${lead.target}, then press F7 to move on.`);
+    if (statusInput(r).value.trim() === lead.target) return;
     const input = statusInput(r);
-    if (input.value.trim() === lead.target) return;
     if (input.getAttribute('aria-expanded') !== 'true') {
       r.querySelector('[data-field=status] .MuiAutocomplete-popupIndicator').click();
     }
     const option = await until(() => {
       const list = document.getElementById(input.getAttribute('aria-controls') || '');
       return list && [...list.querySelectorAll('[role=option]')].find((o) => o.textContent.trim() === lead.target);
-    }, 4000);
-    if (!option) throw new Halt(`I cannot find "${lead.target}" in the status list. Set it yourself, then press F7.`);
+    }, 3000);
+    if (!option) throw new Retry(`I cannot find "${lead.target}" in the status list for ${lead.name}. Set it yourself, then press F7.`);
     option.click();
   }
   async function mark(lead) {
     if (!lead.target) return;
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    const since = performance.now(); // a slow save from an earlier try counts too
+    await step(async () => {
+      say(`Marking ${lead.name} as ${lead.target}...`);
+      if (saves.has(lead.id) && saves.get(lead.id).at >= since && saves.get(lead.id).code < 300) return;
       await pickStatus(lead);
-      if (await statusChanged(lead, 8000)) { marked++; return; }
-    }
-    throw new Halt(`${lead.name} did not change to ${lead.target}. Check it, then press F8 to retry or F7 to move on.`);
+      if (!(await statusChanged(lead, since, 9000))) {
+        throw new Retry(`${lead.name} did not change to ${lead.target}. Check it, then press F8 to retry or F7 to move on.`);
+      }
+    });
+    savedStatus.set(lead.id, { from: lead.was, to: lead.target, until: Date.now() + 10 * 60 * 1000 });
+    marked++;
   }
 
   // ---------- dialing ----------
@@ -383,10 +491,12 @@
     say('Reading your list...');
     const calls = await recent('calls');
     const seen = new Map();
-    await walk((r) => { const l = readRow(r); if (!seen.has(l.id)) seen.set(l.id, l); });
+    await walk((r) => { const l = readRow(r); if (!seen.has(l.id) || !seen.get(l.id).status) seen.set(l.id, l); });
     const all = [...seen.values()];
-    queue = all.filter((l) => wanted(l.status) && (calls[l.id] || []).length < MAX_CALLS_24H).map(({ id, name }) => ({ id, name }));
-    pos = 0; cur = null; flagged = null; marked = 0;
+    if (!all.length) throw new Retry('I see no leads in the list. If there should be some, wait for Spotter to load, then press "Load list".');
+    if (all.some((l) => !l.status)) throw new Retry('I cannot see the Lead Status of every lead. Make sure that column is showing, then press "Load list".');
+    queue = all.filter((l) => wanted(statusOf(l)) && (calls[l.id] || []).length < MAX_CALLS_24H).map(({ id, name }) => ({ id, name }));
+    pos = 0; cur = null; flagged = null; marked = 0; missing = 0;
     scroller().scrollTop = 0;
     return all.length - queue.length;
   }
@@ -394,16 +504,19 @@
   async function dialNext(approvedId) {
     for (;;) {
       checkStop();
+      rows().forEach((r) => statusOf(readRow(r))); // forget saved statuses the list now shows
       await closeText();
       const p = popup();
       if (p && !isIdle(p)) throw new Halt('A call looks live. Finish it first.');
       await closePopup();
-      if (pos >= queue.length) { say(`List finished. ${marked} marked.`); return; }
+      if (pos >= queue.length) { say(`List finished. ${marked} marked.${missing ? ` ${missing} skipped because they left the list. Press "Load list" to check again.` : ''}`); return; }
 
       const lead = queue[pos];
       let r = await findRow(lead.id);
-      if (!r) { pos++; continue; } // left the list since we started
+      if (!r) { pos++; missing++; continue; } // left the list since we started
       const now = readRow(r);
+      const shownStatus = now.status;
+      now.status = statusOf(now);
       if (!wanted(now.status)) { pos++; continue; } // changed since loading, or unticked
 
       if (approvedId !== lead.id && (now.note === null || OPT_OUT.test(now.note))) {
@@ -421,14 +534,19 @@
       }
 
       r = await findRow(lead.id);
-      if (!r) throw new Halt(`${lead.name} left the list. Press F8 to move on.`);
-      r.querySelector('[data-testid=LocalPhoneIcon]').closest('button').click();
+      if (!r) throw new Retry(`${lead.name} left the list. Press F8 to move on.`);
+      rowButton(r, 'LocalPhoneIcon', 'call').click();
       const ready = await until(() => { checkStop(); const q = popup(); return q && isIdle(q) && q; }, 20000);
-      if (!ready) throw new Halt('The phone did not get ready. Nobody was called. Press F8 to retry.');
+      if (!ready) {
+        // Never dialed. Close the stuck window, unless it has a hang up button.
+        const q = popup(), x = q && callButton(q) && !hangUpButton(q) && q.querySelector('[data-testid=CloseIcon]');
+        if (x) { x.closest('button').click(); await until(() => !popup(), 4000); }
+        throw new Retry('The phone did not get ready. Nobody was called. Press F8 to retry.');
+      }
       await sleep(500);
       checkStop();
-      if (!lead.name || !ready.textContent.trim().startsWith(lead.name)) {
-        throw new Halt(`The phone is not showing ${lead.name}, so I did not call. Close it and press F8 to retry.`);
+      if (!lead.name || !tidy(ready.textContent).startsWith(lead.name)) {
+        throw new Retry(`The phone is not showing ${lead.name}, so I did not call. Close it and press F8 to retry.`);
       }
 
       // The pop-up masks the number except its last two digits. Used to check who a text goes to.
@@ -438,9 +556,10 @@
 
       pos++;
       callButton(ready).click();
-      await remember('calls', lead.id);
+      // From here a call may be live, so nothing below may throw something that gets tried again.
+      await remember('calls', lead.id).catch(note);
       const started = await until(() => { const q = popup(); return q && !isIdle(q); }, 10000);
-      const dialed = { ...lead, last2, from, target: NEXT_STATUS[now.status], noText: now.note === null || OPT_OUT.test(now.note) };
+      const dialed = { ...lead, last2, from, was: shownStatus, target: NEXT_STATUS[now.status], noText: now.note === null || OPT_OUT.test(now.note) };
       if (!started) {
         unsure = dialed;
         throw new Halt(`I cannot tell if the call to ${lead.name} is live. I will not dial again until you hang up and click "Call is over".`);
@@ -455,16 +574,19 @@
   async function run(fn) {
     if (busy) return;
     if (unsure) { say(`Hang up ${unsure.name} yourself, then click "Call is over".`, true); return; }
+    // After the extension is updated, the old copy on this page is cut off.
+    if (!TEST && !(chrome.runtime && chrome.runtime.id)) { say('The helper was updated. Refresh Spotter, then press "Load list".', true); return; }
     busy = true; stopped = false; draw();
     try { await fn(); } catch (e) {
+      if (e.message !== 'Paused.') note(e);
       say(e instanceof Halt ? e.message : 'Something went wrong, so I stopped: ' + e.message, true);
     } finally { busy = false; draw(); }
   }
   const start = () => run(async () => {
-    await closeText();
+    await step(closeText);
     const p = popup();
     if (p && !isIdle(p)) throw new Halt('A call looks live. Finish it first.');
-    const left = await buildQueue();
+    const left = await step(buildQueue);
     say(`${queue.length} to call, ${left} left out (other status, or called ${MAX_CALLS_24H} times in 24 hours).\nPress F8 to call the first one.`);
   });
   const noAnswer = () => run(async () => {
@@ -472,39 +594,38 @@
     if (flagged) throw new Halt(`${flagged.name} needs a decision: "Call anyway" or "Skip".`);
     if (cur) {
       say(`No answer: ${cur.name}. Hanging up...`);
-      if (textWindow()) await closeText();
-      await hangUp();
-      await closePopup();
+      await step(closeText);
+      await step(hangUp);
+      await step(closePopup);
       if (!cur.ended) { cur.ended = true; await sleep(1500); } // let RingCentral settle after the call
-      await sendText(cur);
-      await addNote(cur);
-      say(`Marking ${cur.name} as ${cur.target}...`);
+      await step(() => sendText(cur));
+      await step(() => addNote(cur));
       await mark(cur);
       cur = null;
     }
-    await dialNext();
+    await step(() => dialNext());
   });
   // Talked to them, or set the status by hand: change nothing and move on.
   const nextOnly = () => run(async () => {
     if (!queue) throw new Halt('Press "Load list" first.');
     if (flagged) throw new Halt(`${flagged.name} needs a decision: "Call anyway" or "Skip".`);
-    await closeText();
+    await step(closeText);
     const p = popup();
     if (p && !isIdle(p)) throw new Halt('The call looks live. Hang up first, then press F7.');
     cur = null;
-    await dialNext();
+    await step(() => dialNext());
   });
-  const callAnyway = () => run(async () => { const id = flagged.id; flagged = null; await dialNext(id); });
-  const skip = () => run(async () => { flagged = null; pos++; await dialNext(); });
+  const callAnyway = () => run(async () => { const id = flagged.id; flagged = null; await step(() => dialNext(id)); });
+  const skip = () => run(async () => { flagged = null; pos++; await step(() => dialNext()); });
   function callOver() {
     if (busy || !unsure) return;
     cur = unsure; unsure = null;
     say(`${cur.name} is not marked yet.\nF8 = no answer, mark ${cur.target}, next lead\nF7 = leave the status alone, next lead`);
   }
   function copyDetails() {
-    const text = phoneDetails();
-    say('Phone details for a bug report:\n' + text);
-    navigator.clipboard.writeText(text).then(() => say('Copied. Paste this into your bug report:\n' + text), () => {});
+    const text = `Version ${TEST ? 'test' : chrome.runtime.getManifest().version}\n${phoneDetails()}\nRecent problems:\n${problems.join('\n') || 'none'}`;
+    say('Bug report:\n' + text);
+    navigator.clipboard.writeText(text).then(() => say('Copied. Paste this where you report the bug:\n' + text), () => {});
   }
   function pause() {
     stopped = true;
@@ -536,7 +657,7 @@
     <button id="load">Load list</button><button id="na" class="g">No answer / call next (F8)</button>
     <button id="next">Next, don't mark (F7)</button><button id="pause">Stop (F9)</button>
     <button id="any">Call anyway</button><button id="skip">Skip</button>
-    <button id="over" class="g">Call is over</button><button id="info">Copy phone details</button></div><div class="b" id="choice"></div>
+    <button id="over" class="g">Call is over</button><button id="info">Copy bug report</button></div><div class="b" id="choice"></div>
     <div class="t" id="groups" role="group" aria-label="Which leads to call">Call leads marked:</div>
     <label class="t">Text on no answer <select id="use"></select></label>
     <label class="t">Countdown before each call <input id="secs" type="number" min="1" max="30" step="1"> seconds</label>

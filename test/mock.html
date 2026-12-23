@@ -7,30 +7,33 @@
 // The live-call screen and its "Hang up" button are a GUESS.
 const S = ['NEW','1ST CONTACT ATTEMPT','2ND CONTACT ATTEMPT','3RD CONTACT ATTEMPT','NOT INTERESTED','RECYCLED'];
 const leads = Array.from({length:14},(_,i)=>({id:String(100+i),name:'Fake Person '+String.fromCharCode(65+i),status:S[2],note:'left vm',phone:'312555'+(1001+i*11)}));
-const noteLog=[], texts=[]; let smsMode='', wrongNumber=false, saveMs=0, ignoreMarks=0, keypads=0, opens=0;
+const noteLog=[], texts=[]; let smsMode='', wrongNumber=false, saveMs=0, ignoreMarks=0, saveCode=0, hideUntil=0, keypads=0, opens=0, emptyUntil=0, onNote=null, onMark=null, menuFails=0, stuckPhones=0, deadNotes=0, saveCodes=[];
 addEventListener('message',e=>{if(e.data.mock==='sent')texts.push(e.data.name+': '+e.data.text)});
+let seeRequests=()=>{}; window.PerformanceObserver=class{constructor(f){seeRequests=f}observe(){}};
 const frame=()=>smsw.querySelector('iframe').contentWindow;
 smsw.querySelector('button').onclick=()=>{smsw.style.left='-99999px'};
 function smsUI(l){smsw.querySelector('b').textContent=l.name;smsw.style.left='400px';frame().postMessage({mock:'open',keypad:(opens++,keypads-->0),mode:smsMode,lead:{name:l.name,phone:wrongNumber?'3125559999':l.phone}},'*')}
-function notesUI(l){notes.innerHTML=`<div role=dialog><h3>Lead: ${l.name}</h3><button class=x><svg data-testid=CloseIcon></svg></button><p>Na'txt</p><textarea placeholder="Add a note..."></textarea><button class=s disabled><svg data-testid=SendIcon></svg></button></div>`;
+function notesUI(l){if(deadNotes-->0)return;notes.innerHTML=`<div role=dialog><h3>Lead: ${l.name}</h3><button class=x><svg data-testid=CloseIcon></svg></button><p>Na'txt</p><textarea placeholder="Add a note..."></textarea><button class=s disabled><svg data-testid=SendIcon></svg></button></div>`;
   const d=notes.firstChild,t=d.querySelector('textarea'),s=d.querySelector('.s');t.oninput=()=>{s.disabled=!t.value};
-  s.onclick=()=>{noteLog.push(l.name+': '+t.value);const p=document.createElement('p');p.textContent=t.value;d.append(p);t.value='';s.disabled=true};d.querySelector('.x').onclick=()=>{notes.innerHTML=''}}
+  s.onclick=()=>{noteLog.push(l.name+': '+t.value);const p=document.createElement('p');p.textContent=t.value;d.append(p);t.value='';s.disabled=true;if(onNote)onNote()};d.querySelector('.x').onclick=()=>{notes.innerHTML=''}}
 leads[1].note='replied - No thank you, take me off'; leads[2].status=S[1]; leads[3].status=S[4];
 const log=[]; let live=null, noHang=false, mode='';
 const store={}; window.chrome={storage:{local:{get:async k=>Object.fromEntries([].concat(k).map(x=>[x,store[x]])),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
 const sc=document.querySelector('.MuiDataGrid-virtualScroller'), H=40;
 function render(){
   leads.sort((a,b)=>S.indexOf(a.status)-S.indexOf(b.status)||a.id-b.id);
-  pad.style.height=leads.length*H+'px'; pad.innerHTML='';
+  pad.style.height=leads.length*H+'px'; pad.style.width='1600px'; pad.innerHTML='';
   const f=Math.max(0,Math.floor(sc.scrollTop/H)-1);
+  if(Date.now()<emptyUntil){lists.innerHTML='';pad.style.height='0px';return}
   leads.slice(f,f+7).forEach((l,k)=>{const r=document.createElement('div');r.setAttribute('role','row');r.dataset.id=l.id;
     r.style.cssText=`position:absolute;top:${(f+k)*H}px;height:${H}px`;
     r.innerHTML=`<span data-field=name><button class=nt><svg data-testid=TextSnippetIcon></svg></button><a>${l.name}</a></span><span data-field=status><input role=combobox aria-expanded=false value="${l.status}"><button class="MuiAutocomplete-popupIndicator">v</button></span><span data-field=generalNote>${l.note}</span><button class=ph><svg data-testid=LocalPhoneIcon></svg></button><button class=tx><svg data-testid=QuestionAnswerRoundedIcon></svg></button>`;
     r.querySelector('.nt').onclick=()=>notesUI(l); r.querySelector('.tx').onclick=()=>smsUI(l);
+    if(sc.scrollLeft>50||Date.now()<hideUntil){r.querySelector('[data-field=status]').innerHTML='';r.querySelector('.nt').onclick=()=>notesUI(l);r.querySelector('.tx').onclick=()=>smsUI(l);r.querySelector('.ph').onclick=()=>phoneUI(l,'connecting');pad.append(r);return}
     const inp=r.querySelector('input');
-    r.querySelector('.MuiAutocomplete-popupIndicator').onclick=()=>{inp.setAttribute('aria-expanded','true');inp.setAttribute('aria-controls','lb');
+    r.querySelector('.MuiAutocomplete-popupIndicator').onclick=()=>{if(menuFails-->0){setTimeout(render,50);return}inp.setAttribute('aria-expanded','true');inp.setAttribute('aria-controls','lb');
       lists.innerHTML='<ul id=lb role=listbox>'+S.map(s=>`<li role=option>${s.replace('<','&lt;')}</li>`).join('')+'</ul>';
-      lists.querySelectorAll('li').forEach(o=>o.onclick=()=>{const v=o.textContent;log.push(`mark ${l.name} ${v}`);lists.innerHTML='';render();if(ignoreMarks-->0)return;const save=()=>{l.status=v;render()};saveMs?setTimeout(save,saveMs):save()})};
+      lists.querySelectorAll('li').forEach(o=>o.onclick=()=>{const v=o.textContent;log.push(`mark ${l.name} ${v}`);lists.innerHTML='';render();if(onMark)onMark();const sc1=saveCodes.shift()||saveCode;if(sc1){const at=performance.now(),code=sc1;setTimeout(()=>seeRequests({getEntries:()=>[{name:'https://x.test/api/v0.0.2/leads/'+l.id+'/',startTime:at,responseStatus:code}]}),900)}if(ignoreMarks-->0)return;const save=()=>{l.status=v;render()};saveMs?setTimeout(save,saveMs):save()})};
     r.querySelector('.ph').onclick=()=>phoneUI(l,'connecting');
     pad.append(r)});
 }
@@ -40,12 +43,13 @@ function phoneUI(l,st){
   phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button class=x><svg data-testid=CloseIcon></svg></button><span>To: +1 (XXX) XXX-XX${l.phone.slice(-2)} From: +1 (815) 555-0100</span><button>Dialer</button><button>Call Recordings</button>`+
     (st==='live'?(noHang?'<button title="Mystery">?</button>':'<button title="Hang up">h</button>'):`<button title="Call" ${st==='connecting'?'disabled':''}>c</button>`)+'</div>';
   phone.querySelector('.x').onclick=()=>{phone.innerHTML=''};
+  if(st==='connecting'&&stuckPhones-->0) return;
   if(st==='connecting') setTimeout(()=>phoneUI(l,'idle'),600);
   const c=phone.querySelector('[title=Call]'); if(c) c.onclick=()=>{if(live)log.push('ERROR two calls');live=l;log.push('dial '+l.name);setTimeout(()=>phoneUI(l,'live'),300)};
   const h=phone.querySelector('[title="Hang up"]'); if(h) h.onclick=()=>{log.push('hangup '+l.name);live=null;setTimeout(()=>phoneUI(l,'idle'),300)};
 }
 // Hidden browsers may not fire scroll events, so watch the position instead.
-let lastTop=0; setInterval(()=>{if(sc.scrollTop!==lastTop){lastTop=sc.scrollTop;render()}},30); render();
+let last=''; setInterval(()=>{const k=[sc.scrollTop,sc.scrollLeft>50,Date.now()<hideUntil,Date.now()<emptyUntil].join();if(k!==last){last=k;render()}},30); render();
 </script>
 <script src="../extension/content.js"></script>
 <script>
@@ -53,7 +57,7 @@ let lastTop=0; setInterval(()=>{if(sc.scrollTop!==lastTop){lastTop=sc.scrollTop;
   const w=ms=>new Promise(r=>setTimeout(r,ms)), R=document.getElementById('lead-dialer-helper').shadowRoot;
   const q=s=>R.querySelector(s), msg=()=>q('.m').textContent, res=[];
   const ok=(n,c)=>res.push((c?'PASS ':'FAIL ')+n+(c?'':'  msg='+msg()+' log='+JSON.stringify(log)));
-  const settle=async()=>{await w(200);for(let i=0;i<400&&q('#na').disabled;i++)await w(100)};
+  const settle=async()=>{await w(200);for(let i=0;i<1200&&q('#na').disabled;i++)await w(100)};
   const press=async id=>{q(id).click();await settle()};
   const st=n=>leads.find(l=>l.name==='Fake Person '+n).status;
   try{
@@ -135,6 +139,31 @@ let lastTop=0; setInterval(()=>{if(sc.scrollTop!==lastTop){lastTop=sc.scrollTop;
     await press('#na'); ok('and calls that one',log.at(-1)==='dial Fake Person K'); await press('#na'); ok('then finishes, others untouched',/List finished/.test(msg())&&st('K')===S[2]&&st('J')==='RECYCLED'&&st('L')===S[2]);
     tick('first',false); await press('#load'); ok('nothing ticked: says so',/Tick at least one/.test(msg()));
     tick('fresh',true); tick('first',true); tick('second',true);
+    await start(['J','K']); n4=log.length; ignoreMarks=99; saveCode=200; await press('#na'); ignoreMarks=0; saveCode=0;
+    ok('saved but list still old: picks once and moves on',log.slice(n4).filter(x=>x.startsWith('mark')).length===1&&log.at(-1)==='dial Fake Person K'&&st('J')===S[2]);
+    await press('#na'); await press('#load'); ok('and the old status in the list does not bring the lead back',/^0 to call/.test(msg()));
+    leads.find(l=>l.name==='Fake Person J').status=S[3]; render(); await press('#load'); leads.find(l=>l.name==='Fake Person J').status=S[2]; render(); await press('#load'); ok('a later real change is respected',/^1 to call/.test(msg()));
+    await start(['J','K']); ignoreMarks=99; saveCode=400; await press('#na'); ignoreMarks=0; saveCode=0; ok('refused save: stops and says so',/did not accept.*error 400/.test(msg())&&log.at(-1).startsWith('mark Fake Person J'));
+    await start(['J','K']); hideUntil=Date.now()+5000; render(); await press('#na'); ok('status box missing for a few seconds: waits, then carries on',st('J')===S[3]&&log.at(-1)==='dial Fake Person K');
+    await start(['J','K']); sc.scrollLeft=400; await w(100); ok('test is really scrolled sideways',!pad.querySelector('input')); await press('#na'); ok('table scrolled sideways: scrolls back and carries on',st('J')===S[3]&&log.at(-1)==='dial Fake Person K');
+    await fresh(['J','K']); hideUntil=Date.now()+2000; render(); await press('#load'); ok('loading rows are waited for, not left out',/^2 to call/.test(msg()));
+    await start(['J','K']); n4=log.length; hideUntil=Date.now()+1e9; render(); await press('#na'); ok('status column never shows: clear message, no next dial',/cannot see the Lead Status column/.test(msg())&&!log.slice(n4).some(x=>x.startsWith('dial')));
+    hideUntil=0; await w(100); await press('#na'); ok('and F8 carries on once it is back',st('J')===S[3]&&log.at(-1)==='dial Fake Person K'&&noteLog.filter(x=>x.startsWith('Fake Person J')).length===1);
+    // The list reloads by itself: rows vanish for a moment, menus close.
+    const gap=ms=>{emptyUntil=Date.now()+ms;render()}, lastDial=n=>log.at(-1)==='dial Fake Person '+n;
+    await start(['J','K']); onNote=()=>gap(2500); await press('#na'); onNote=null; ok('list reloads right after the note: still marks, then dials next',st('J')===S[3]&&lastDial('K'));
+    await start(['J','K']); n4=log.length; ignoreMarks=1; onMark=()=>{onMark=null;gap(3000)}; await press('#na'); onMark=null; ignoreMarks=0; ok('list reloads and the mark is lost: notices and marks again',st('J')===S[3]&&log.slice(n4).filter(x=>x.startsWith('mark')).length===2&&lastDial('K'));
+    await start(['J','K']); onMark=()=>{onMark=null;setTimeout(()=>gap(3000),500)}; await press('#na'); onMark=null; ok('list reloads before the next call: next lead is not skipped',lastDial('K'));
+    await fresh(['J','K']); gap(3000); await press('#load'); ok('Load list while reloading: waits for the leads',/^2 to call/.test(msg()));
+    await start(['J','K']); menuFails=2; await press('#na'); menuFails=0; ok('status menu will not open at first: tries again',st('J')===S[3]&&lastDial('K'));
+    await start(['J','K']); saveCodes=[500]; ignoreMarks=1; await press('#na'); ignoreMarks=0; ok('server error on the save: tries again',st('J')===S[3]&&lastDial('K'));
+    await start(['J','K']); deadNotes=1; await press('#na'); deadNotes=0; ok('notes do not open at first: tries again, one note',st('J')===S[3]&&noteLog.length===1&&lastDial('K'));
+    await start(['J','K']); n4=log.length; stuckPhones=1; await press('#na'); stuckPhones=0; ok('phone gets stuck connecting: closes it and tries again, one call',lastDial('K')&&log.slice(n4).filter(x=>x.startsWith('dial')).length===1);
+    const jj=leads.find(l=>l.name==='Fake Person J'); await fresh([]); jj.status=S[2]; jj.name='Fake  Person   J'; render(); const pui=phoneUI; phoneUI=(l,s)=>pui({...l,name:l.name.replace(/\s+/g,' ')},s); await press('#load'); await press('#na'); phoneUI=pui; ok('extra spaces in a name do not block the call',log.at(-1)==='dial Fake Person J'); jj.name='Fake Person J';
+    await start(['J','K']); ignoreMarks=99; saveCode=200; onMark=()=>{hideUntil=Date.now()+2500}; await press('#na'); onMark=null; ignoreMarks=0; saveCode=0; phone.querySelector('[title="Hang up"]').click(); await w(500); await press('#next'); await press('#load'); ok('a blank status while loading does not bring a marked lead back',/^1 to call/.test(msg()));
+    await start(['J','K']); const realGet=chrome.storage.local.set; n4=log.length; await press('#na'); chrome.storage.local.set=async()=>{throw new Error('storage broke')}; await press('#na'); chrome.storage.local.set=realGet; ok('storage failing never loses track of a call',!log.includes('ERROR two calls'));
+    await start(['L','M']); onNote=()=>{onNote=null;const d=notes.firstChild;d.lastChild.remove();notes.innerHTML=''}; q('#na').click(); ok('note window vanishes after saving: asks, never saves a second note',await waitFor(/Is "Na" there/)&&noteLog.length===1); click('It is there'); await settle(); onNote=null; ok('and carries on after the answer',noteLog.length===1&&st('L')===S[3]&&lastDial('M'));
+    q('#info').click(); await w(300); ok('bug report lists recent problems without names',/Recent problems/.test(msg())&&/did not get ready/.test(msg())&&!/Fake/.test(msg()));
     pick('Missed call'); auto(false); await start(['G']); q('#na').click(); ok('manual mode waits for you',await waitFor(/press send in RingCentral/)&&!texts.length);
     frame().postMessage({mock:'click'},'*'); await settle(); ok('manual mode notices the send',texts.length===1&&noteLog.join()==="Fake Person G: Na'txt");
     auto(true); await start(['B']); q('#any').click(); await settle(); await press('#na'); ok('opt-out lead is never texted',!texts.length&&noteLog.join()==='Fake Person B: Na');
