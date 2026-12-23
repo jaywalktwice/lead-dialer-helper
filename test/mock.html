@@ -12,13 +12,13 @@ addEventListener('message',e=>{if(e.data.mock==='sent')texts.push(e.data.name+':
 let seeRequests=()=>{}; window.PerformanceObserver=class{constructor(f){seeRequests=f}observe(){}};
 const frame=()=>smsw.querySelector('iframe').contentWindow;
 smsw.querySelector('button').onclick=()=>{smsw.style.left='-99999px'};
-function smsUI(l){smsw.querySelector('b').textContent=l.name;smsw.style.left='400px';frame().postMessage({mock:'open',keypad:(opens++,keypads-->0),mode:smsMode,lead:{name:l.name,phone:wrongNumber?'3125559999':l.phone}},'*')}
+function smsUI(l){smsw.querySelector('b').textContent=l.name;smsw.style.left='400px';frame().postMessage({mock:'open',keypad:(opens++,keypads-->0),mode:smsMode,lead:{name:l.name,phone:wrongNumber?'3125559999':l.phone,out:l.out}},'*')}
 function notesUI(l){if(deadNotes-->0)return;notes.innerHTML=`<div role=dialog><h3>Lead: ${l.name}</h3><button class=x><svg data-testid=CloseIcon></svg></button><p>Na'txt</p><textarea placeholder="Add a note..."></textarea><button class=s disabled><svg data-testid=SendIcon></svg></button></div>`;
   const d=notes.firstChild,t=d.querySelector('textarea'),s=d.querySelector('.s');t.oninput=()=>{s.disabled=!t.value};
   s.onclick=()=>{noteLog.push(l.name+': '+t.value);const p=document.createElement('p');p.textContent=t.value;d.append(p);t.value='';s.disabled=true;if(onNote)onNote()};d.querySelector('.x').onclick=()=>{notes.innerHTML=''}}
 leads[1].note='replied - No thank you, take me off'; leads[2].status=S[1]; leads[3].status=S[4];
 const log=[]; let live=null, noHang=false, mode='';
-const store={}; window.chrome={storage:{local:{get:async k=>Object.fromEntries([].concat(k).map(x=>[x,store[x]])),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
+const store={stopCheck:false}; window.chrome={storage:{local:{get:async k=>Object.fromEntries([].concat(k).map(x=>[x,store[x]])),set:async o=>Object.assign(store,JSON.parse(JSON.stringify(o)))}}};
 const sc=document.querySelector('.MuiDataGrid-virtualScroller'), H=40;
 function render(){
   leads.sort((a,b)=>S.indexOf(a.status)-S.indexOf(b.status)||a.id-b.id);
@@ -163,7 +163,36 @@ let last=''; setInterval(()=>{const k=[sc.scrollTop,sc.scrollLeft>50,Date.now()<
     await start(['J','K']); ignoreMarks=99; saveCode=200; onMark=()=>{hideUntil=Date.now()+2500}; await press('#na'); onMark=null; ignoreMarks=0; saveCode=0; phone.querySelector('[title="Hang up"]').click(); await w(500); await press('#next'); await press('#load'); ok('a blank status while loading does not bring a marked lead back',/^1 to call/.test(msg()));
     await start(['J','K']); const realGet=chrome.storage.local.set; n4=log.length; await press('#na'); chrome.storage.local.set=async()=>{throw new Error('storage broke')}; await press('#na'); chrome.storage.local.set=realGet; ok('storage failing never loses track of a call',!log.includes('ERROR two calls'));
     await start(['L','M']); onNote=()=>{onNote=null;const d=notes.firstChild;d.lastChild.remove();notes.innerHTML=''}; q('#na').click(); ok('note window vanishes after saving: asks, never saves a second note',await waitFor(/Is "Na" there/)&&noteLog.length===1); click('It is there'); await settle(); onNote=null; ok('and carries on after the answer',noteLog.length===1&&st('L')===S[3]&&lastDial('M'));
-    q('#info').click(); await w(300); ok('bug report lists recent problems without names',/Recent problems/.test(msg())&&/did not get ready/.test(msg())&&!/Fake/.test(msg()));
+    // They answered
+    const fill=(n,v)=>{q('#anote').value=n;q('#astatus').value=v}, hang=async()=>{phone.querySelector('[title="Hang up"]').click();await w(500)};
+    await start(['G','H']); await press('#ans'); ok('they answered: form opens during the call with every status',q('#form').offsetHeight>0&&q('#astatus').options.length===S.length+2&&!lists.innerHTML&&log.at(-1)==='dial Fake Person G');
+    n4=log.length; fill('Wants a call Monday','NOT INTERESTED'); await press('#asave'); ok('save refuses while the call is live, never hangs up',log.length===n4&&/looks live/.test(msg())&&!noteLog.length&&q('#anote').value==='Wants a call Monday');
+    await press('#na'); await press('#next'); await press('#load'); ok('F8, F7 and Load list cannot throw the form away',log.length===n4&&q('#form').offsetHeight>0);
+    await hang(); fill('','NOT INTERESTED'); await press('#asave'); ok('a note is required',/Type a note/.test(msg())); fill('Wants a call Monday',''); await press('#asave'); ok('a status is required',/Choose a status/.test(msg())&&!noteLog.length);
+    fill('Wants a call Monday','NOT INTERESTED'); await press('#asave'); ok('saves own note and status once, no text, calls next',noteLog.join()==='Fake Person G: Wants a call Monday'&&st('G')===S[4]&&!texts.length&&lastDial('H')&&q('#form').offsetHeight===0);
+    await press('#ans'); ok('form is empty for the next lead',q('#anote').value===''&&q('#astatus').value===''); q('#acancel').click(); await press('#na'); ok('cancel, then F8 works as no answer',noteLog.at(-1)==='Fake Person H: Na'&&st('H')===S[3]);
+    await start(['G','H']); await press('#ans'); fill('Call back later','-'); await hang(); n4=log.length; await press('#asave'); ok('leave status as it is: note only, then next',noteLog.join()==='Fake Person G: Call back later'&&st('G')===S[2]&&lastDial('H')&&!log.slice(n4).some(x=>x.startsWith('mark')));
+    await start(['L','M']); await press('#ans'); fill('Has CDL','RECYCLED'); await hang(); saveCode=400; ignoreMarks=1; await press('#asave'); ok('status refused: form stays, note is locked',q('#form').offsetHeight>0&&q('#anote').disabled&&/error 400/.test(msg())); saveCode=0; ignoreMarks=0; await press('#asave'); ok('saving again finishes without a second note',noteLog.length===1&&st('L')==='RECYCLED'&&lastDial('M'));
+    // Spotter does not write a name the same way everywhere
+    { const pu=phoneUI, su=smsUI, nu=notesUI, low=f=>(l,s)=>f({...l,name:l.name.toLowerCase()},s); pick('Missed call'); auto(true); await start([]);
+      phoneUI=low(pu); smsUI=low(su); notesUI=low(nu); await fresh(['L','M']); store.texts={}; await press('#na'); ok('name in other capitals on the phone: still calls',lastDial('L')||log.at(-1)==='dial fake person l');
+      await press('#na'); ok('and in the text and notes windows: texts, notes, marks, next',texts.length===1&&noteLog.length===1&&st('L')===S[3]&&/person m$/i.test(log.at(-1)));
+      phoneUI=pu; smsUI=su; notesUI=nu; pick('');
+      await fresh(['L']); phoneUI=(l,s)=>pu({...l,name:'Someone Else'},s); n4=log.length; await press('#na'); phoneUI=pu; ok('a really different name is still refused',log.length===n4&&/not showing Fake Person L/.test(msg())); }
+    // STOP replies
+    const chk=v=>{q('#stopc').checked=v;q('#stopc').onchange()}, L=n=>leads.find(l=>l.name==='Fake Person '+n);
+    const go=async n=>{live=null;phone.innerHTML='';q('#over').click();await fresh(n);store.texts={};texts.length=0;noteLog.length=0;n4=log.length};
+    chk(true); ok('STOP check setting is saved',store.stopCheck===true);
+    await go(['G','H']); L('G').out=true; await press('#na'); ok('STOP reply: noted, marked not interested, never called, next lead called',st('G')===S[4]&&noteLog.join()==='Fake Person G: Replied STOP, opted out of texts'&&log.slice(n4).join()==='mark Fake Person G NOT INTERESTED,dial Fake Person H'&&!texts.length&&st('H')===S[2]);
+    L('G').out=false; await go(['G','H']); L('H').out=true; await press('#na'); ok('lead before a STOP lead is called as normal',lastDial('G')&&!noteLog.length); await press('#na'); ok('then the STOP lead is marked, list ends',st('G')===S[3]&&st('H')===S[4]&&/1 of them replied STOP/.test(msg())&&!log.slice(n4).includes('dial Fake Person H'));
+    await go(['G','H']); await press('#na'); ok('no STOP: a normal lead is still called',lastDial('G')); 
+    await go(['H']); wrongNumber=true; await press('#na'); ok('STOP but the number does not match the phone: asks, marks nobody',/cannot confirm the number/.test(msg())&&!q('#any').hidden&&log.length===n4&&!noteLog.length); wrongNumber=false; await press('#skip');
+    await go(['H']); keypads=99; await press('#na'); keypads=0; ok('cannot check: asks before calling',/could not check if/.test(msg())&&log.length===n4); q('#any').click(); await settle(); ok('Call anyway still works',lastDial('H'));
+    await go(['H']); deadNotes=99; await press('#na'); ok('note fails on a STOP lead: stops, calls nobody',/did not open/.test(msg())&&log.length===n4); deadNotes=0; await press('#na'); ok('F8 then finishes it, one note, still not called',st('H')===S[4]&&noteLog.length===1&&!log.slice(n4).some(x=>x.startsWith('dial')));
+    await go(['H']); L('H').status='RECYCLED'; render(); await press('#load'); opens=0; await press('#na'); ok('recycled leads are not checked first',opens===0&&lastDial('H'));
+    pick('Missed call'); auto(true); await press('#na'); ok('but if the text window says STOP, no text, marked not interested',!texts.length&&st('H')===S[4]&&noteLog.join()==='Fake Person H: Replied STOP, opted out of texts'); L('H').out=false;
+    await go(['L','M']); await press('#na'); await press('#na'); ok('check then text: still sends by itself, once',texts.length===1&&texts[0].startsWith('Fake Person L')&&lastDial('M')); pick(''); chk(false);
+    q('#info').click(); await w(300); ok('bug report lists recent problems without names',/Recent problems:\n\d\d:/.test(msg())&&!/Fake/.test(msg()));
     pick('Missed call'); auto(false); await start(['G']); q('#na').click(); ok('manual mode waits for you',await waitFor(/press send in RingCentral/)&&!texts.length);
     frame().postMessage({mock:'click'},'*'); await settle(); ok('manual mode notices the send',texts.length===1&&noteLog.join()==="Fake Person G: Na'txt");
     auto(true); await start(['B']); q('#any').click(); await settle(); await press('#na'); ok('opt-out lead is never texted',!texts.length&&noteLog.join()==='Fake Person B: Na');

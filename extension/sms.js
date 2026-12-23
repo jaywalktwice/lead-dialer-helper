@@ -14,6 +14,10 @@
   const numbers = () => [...new Set((pageText().match(/\+?1?[\s(.-]*\d{3}[\s).-]*\d{3}[\s.-]*\d{4}/g) || [])
     .map((n) => n.replace(/\D/g, '').slice(-10)))];
 
+  // The number in the "To" box, and RingCentral's own notice when that person has replied STOP.
+  const to = () => { const m = /\bTo:? \+?1?[\s(.-]*(\d{3})[\s).-]*(\d{3})[\s.-]*(\d{4})(?!\d)/.exec(pageText()); return m ? m.slice(1).join('') : ''; };
+  const optedOut = () => /recipient has opted out/i.test(pageText());
+
   // The send control sits on the message box's own line, at its right.
   function sendButton(t) {
     const a = t.getBoundingClientRect();
@@ -37,7 +41,7 @@
       const t = box();
       const live = [...document.querySelectorAll('button,[role=button]')].some((b) => visible(b)
         && /hang\s*up|end call/i.test([b.title, b.getAttribute('aria-label'), b.dataset.sign, b.textContent].join(' ')));
-      return { live, composer: !!t, value: t ? t.value : '', seen: text ? count(text) : 0, numbers: numbers() };
+      return { live, composer: !!t, value: t ? t.value : '', seen: text ? count(text) : 0, numbers: numbers(), to: to(), optedOut: optedOut() };
     },
     fill: ({ text }) => {
       const t = box();

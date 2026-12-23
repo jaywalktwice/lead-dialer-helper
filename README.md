@@ -22,7 +22,8 @@ Set your filters, keep the General Notes column visible, tick which leads to cal
 | Key | What it does |
 |---|---|
 | F8 | Calls the first lead. After that: hangs up, texts, adds a note, marks the next attempt, calls the next lead |
-| F7 | Calls the next lead without marking the current one. Hang up first |
+| F6 | They answered: opens a form for your note and the lead's status. You can fill it in during the call |
+| F7 | Calls the next lead and saves nothing for the current one. Hang up first |
 | F9 | Stops the next call. Does not hang up a live one |
 
 Each no answer moves a lead one step: New or Recycled to 1st, 1st to 2nd, 2nd to 3rd. Leads in any other status are not called.
@@ -35,7 +36,15 @@ Pick a template next to **Text on no answer**, or leave it on "Don't text". Unde
 
 By default the extension fills in the message and you press send. Tick **Press send for me** once you have seen it work.
 
-Every no answer gets a note: `Na'txt` if a text went, `Na` if not. After a real conversation, add your own note and status, then press F7.
+Every no answer gets a note: `Na'txt` if a text went, `Na` if not.
+
+When someone answers, press **They answered (F6)**, type your note and pick a status. After you hang up, press **Save and call next**. It saves both, sends no text, and never hangs up on a live call.
+
+## STOP replies
+
+Before calling a 1st or 2nd attempt lead, the extension opens the text window and looks for RingCentral's own "This recipient has opted out" notice, which appears once someone has replied STOP. If it is there and the number matches the phone window, the lead gets a note, is marked NOT INTERESTED and is not called. If it cannot tell, it asks you. The same notice also blocks a text after a no answer. You can turn the check before calls off in the panel.
+
+It does not read the conversation, so a reply like "please leave me alone" is not caught.
 
 ## Safeguards
 
