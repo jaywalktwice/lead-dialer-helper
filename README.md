@@ -17,7 +17,7 @@ Early version. The tests run against a fake leads page. Dialing and hanging up h
 
 ## Use
 
-Set your filters, keep the General Notes column visible, tick which leads to call (Recycled / New, 1st attempt, 2nd attempt), and click **Load list**. Only leads shown by your filters are loaded. Loading does not call anyone.
+Set your filters, keep the General Notes column visible (without it the extension still calls and texts, but cannot warn you about a note), tick which leads to call (Recycled / New, 1st attempt, 2nd attempt), and click **Load list**. Only leads shown by your filters are loaded. Loading does not call anyone.
 
 | Key | What it does |
 |---|---|

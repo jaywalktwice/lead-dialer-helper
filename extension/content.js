@@ -72,7 +72,7 @@
       try { return await fn(); } catch (e) {
         if (!e.final) note(e);
         if (e.final || (e instanceof Halt && !(e instanceof Retry))) throw e;
-        if (attempt === 4) { e.final = true; throw e; } // a step around this one must not start over
+        if (attempt === (e.tries || 4)) { e.final = true; throw e; } // a step around this one must not start over
         await sleep(1500);
         checkStop();
       }
@@ -87,6 +87,18 @@
     problems.push(new Date().toTimeString().slice(0, 8) + ' ' + t + (e instanceof Halt ? '' : ' ' + ((e.stack || '').match(/content\.js:\d+/) || [''])[0]));
     if (problems.length > 15) problems.shift();
   }
+  // What it was doing and how long each part took, also for bug reports. No names.
+  const trail = [];
+  let since = 0; // when the current step began
+  function doing(what) {
+    const now = Date.now(), prev = trail[trail.length - 1];
+    if (prev && since) prev.took = Math.round((now - since) / 100) / 10;
+    since = what ? now : 0;
+    if (!what) return;
+    trail.push({ at: new Date().toTimeString().slice(0, 8), what: what + (document.hidden ? ' (Spotter was hidden)' : '') });
+    if (trail.length > 30) trail.shift();
+  }
+  document.addEventListener('visibilitychange', () => { if (busy) doing(document.hidden ? 'Spotter went out of view' : 'Spotter came back into view'); });
   const tidy = (t) => t.replace(/\s+/g, ' ').trim();
   // Spotter can write the same name with different capitals in the list and in its windows.
   const plain = (t) => tidy(t).toLowerCase();
@@ -111,24 +123,28 @@
   }
 
   // The table only renders the rows near the screen, so walk down it.
-  async function walk(visit) {
+  const spots = new Map(); // lead id -> where it was in the list, to go straight there
+  async function walk(visit, needStatus) {
     const s = scroller();
     if (!s) throw new Retry('I cannot find the leads table on this page.');
     await until(() => rows().length, 8000); // empty while the list reloads
     s.scrollTop = 0;
     s.scrollLeft = 0; // columns off to the side are not on the page either
     await sleep(250);
-    for (;;) {
-      await until(() => rows().length && rows().every(statusInput), 5000); // let rows finish loading
-      for (const r of rows()) if (visit(r)) return true;
-      if (s.scrollTop + s.clientHeight >= s.scrollHeight - 2) return false;
-      const before = s.scrollTop;
-      s.scrollTop = before + Math.max(100, s.clientHeight * 0.7);
-      await sleep(250);
-      if (s.scrollTop === before) return false;
+    // Count the position here, because the page can scroll back by itself.
+    for (let y = 0; ; y += Math.max(100, s.clientHeight * 0.7)) {
+      checkStop();
+      if (y) { s.scrollTop = y; await sleep(250); }
+      if (needStatus) await until(() => rows().length && rows().every(statusInput), 5000); // let rows finish loading
+      for (const r of rows()) { spots.set(r.dataset.id, s.scrollTop); if (visit(r)) return true; }
+      if (y + s.clientHeight >= s.scrollHeight - 2) return false;
     }
   }
   async function findRow(id) {
+    if (!rowById(id) && spots.has(id) && scroller()) {
+      scroller().scrollTop = spots.get(id);
+      await until(() => rowById(id), 500);
+    }
     // Look twice before saying it is gone, because the list may be reloading.
     for (let look = 1; look <= 2 && !rowById(id); look++) {
       if (look === 2) await sleep(2000);
@@ -199,6 +215,7 @@
 
   async function hangUp() {
     // The call may end by itself, or the window may still be drawing its buttons.
+    doing('hang up');
     await until(() => { const q = popup(); return !q || isIdle(q) || hangUpButton(q); }, 4000);
     const p = popup();
     if (!p || isIdle(p)) return;
@@ -238,6 +255,7 @@
 
   // ---------- texting ----------
   const TEST = location.protocol === 'file:';
+  const VERSION = TEST ? 'test' : chrome.runtime.getManifest().version; // read once, so it is the version this page is running
   const RC = 'https://apps.ringcentral.com';
   let askId = 0;
   function ask(action, extra) {
@@ -289,6 +307,7 @@
   async function openText(lead, text) {
     let s = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
+      doing('open the text');
       say(`Opening a text to ${lead.name}...${attempt > 1 ? ' (try ' + attempt + ')' : ''}`);
       await closeText();
       const idle = await ask('state');
@@ -329,6 +348,7 @@
     if (lead.texted !== 'maybe') {
       const { s, number } = await openText(lead, text);
       const sure = !!number && (number !== last.number || last.id === lead.id);
+      doing('fill and send the text');
       const filled = await ask('fill', { text });
       if (!filled || !filled.ok) throw new Retry('I could not fill in the message. Nothing was sent. Press F8 to retry.');
       await sleep(400);
@@ -378,6 +398,7 @@
   // so the same new number has to stay for a while before anything counts.
   async function findStop(lead) {
     for (let attempt = 1; attempt <= 3; attempt++) {
+      doing('check for STOP');
       say(`Checking if ${lead.name} replied STOP...`);
       await closeText();
       const r = await findRow(lead.id);
@@ -415,6 +436,7 @@
   async function addNote(lead) {
     if (lead.noted === true) return closeNotes(lead);
     const note = lead.note || (lead.texted === true ? NOTE_TEXTED : NOTE_NO_TEXT);
+    doing('add the note');
     say(`Adding note "${note}" for ${lead.name}...`);
     if (!notesDialog(lead.name)) {
       const r = await findRow(lead.id);
@@ -541,6 +563,7 @@
     if (!lead.target) return;
     const since = performance.now(); // a slow save from an earlier try counts too
     await step(async () => {
+      doing('mark the status');
       say(`Marking ${lead.name} as ${lead.target}...`);
       if (saves.has(lead.id) && saves.get(lead.id).at >= since && saves.get(lead.id).code < 300) return;
       await pickStatus(lead);
@@ -555,10 +578,12 @@
   // ---------- dialing ----------
   async function buildQueue() {
     if (!groups.length) throw new Halt('Tick at least one kind of lead to call.');
+    doing('read the list');
     say('Reading your list...');
+    spots.clear();
     const calls = await recent('calls');
     const seen = new Map();
-    await walk((r) => { const l = readRow(r); if (!seen.has(l.id) || !seen.get(l.id).status) seen.set(l.id, l); });
+    await walk((r) => { const l = readRow(r); if (!seen.has(l.id) || !seen.get(l.id).status) seen.set(l.id, l); }, true);
     const all = [...seen.values()];
     if (!all.length) throw new Retry('I see no leads in the list. If there should be some, wait for Spotter to load, then press "Load list".');
     if (all.some((l) => !l.status)) throw new Retry('I cannot see the Lead Status of every lead. Make sure that column is showing, then press "Load list".');
@@ -570,13 +595,22 @@
 
   // Opens the phone window for a lead and checks it is the right one. Does not call.
   async function openPhone(lead, r) {
-    rowButton(r, 'LocalPhoneIcon', 'call').click();
-    const ready = await until(() => { checkStop(); const q = popup(); return q && isIdle(q) && q; }, 20000);
+    doing('open the phone');
+    say(`Opening the phone for ${lead.name}...`);
+    // This only opens the window. If a click does nothing, the page is slow or was redrawing, so click again.
+    for (let click = 1; !popup(); click++) {
+      if (click > 3) throw new Halt('The phone window is not opening, so nobody was called. Spotter may be slow. Press F8 to retry, or refresh Spotter if it keeps happening.');
+      const now = click === 1 ? r : await findRow(lead.id);
+      if (!now) throw new Retry(`${lead.name} left the list. Press F8 to move on.`);
+      rowButton(now, 'LocalPhoneIcon', 'call').click();
+      await until(() => { checkStop(); return popup(); }, 5000);
+    }
+    const ready = await until(() => { checkStop(); const q = popup(); return q && isIdle(q) && q; }, 15000);
     if (!ready) {
       // Never dialed. Close the stuck window, unless it has a hang up button.
       const q = popup(), x = q && callButton(q) && !hangUpButton(q) && q.querySelector('[data-testid=CloseIcon]');
       if (x) { x.closest('button').click(); await until(() => !popup(), 4000); }
-      throw new Retry('The phone did not get ready. Nobody was called. Press F8 to retry.');
+      throw Object.assign(new Retry('The phone did not get ready. Nobody was called. Press F8 to retry.'), { tries: 2 });
     }
     await sleep(500);
     checkStop();
@@ -603,18 +637,21 @@
       if (pos >= queue.length) { say(`List finished. ${marked} marked.${stops ? ` ${stops} of them replied STOP.` : ''}${missing ? ` ${missing} skipped because they left the list. Press "Load list" to check again.` : ''}`); return; }
 
       const lead = queue[pos];
+      doing('find the next lead');
+      say(`Finding ${lead.name}...`);
       let r = await findRow(lead.id);
       if (!r) { pos++; missing++; continue; } // left the list since we started
+      // The notes can show up a moment after the row. If they never do, call anyway.
+      await until(() => { const x = rowById(lead.id); return x && readRow(x).note !== null; }, 1000);
+      r = rowById(lead.id) || r;
       const now = readRow(r);
       const shownStatus = now.status;
       now.status = statusOf(now);
       if (!wanted(now.status)) { pos++; continue; } // changed since loading, or unticked
 
-      if (approvedId !== lead.id && (now.note === null || OPT_OUT.test(now.note))) {
+      if (approvedId !== lead.id && now.note !== null && OPT_OUT.test(now.note)) {
         flagged = lead;
-        say(now.note === null
-          ? `${lead.name}: I cannot see the General Notes column, so check this lead before calling.`
-          : `Check before calling ${lead.name}. Note says: "${now.note}"`, true);
+        say(`Check before calling ${lead.name}. Note says: "${now.note}"`, true);
         return;
       }
 
@@ -645,8 +682,9 @@
         lead.stopChecked = true;
       }
 
+      doing('countdown');
       for (let s = countdown; s > 0; s--) {
-        say(`Calling ${lead.name} in ${s}... (F9 to stop)${now.note ? '\nNote: ' + now.note : ''}`);
+        say(`Calling ${lead.name} in ${s}... (F9 to stop)${now.note === null ? '\nI cannot see the notes for this lead.' : now.note ? '\nNote: ' + now.note : ''}`);
         await sleep(1000);
         checkStop();
       }
@@ -655,12 +693,13 @@
       if (!r) throw new Retry(`${lead.name} left the list. Press F8 to move on.`);
       const { ready, last2, from } = await openPhone(lead, r);
 
+      doing('dial');
       pos++;
       callButton(ready).click();
       // From here a call may be live, so nothing below may throw something that gets tried again.
       await remember('calls', lead.id).catch(note);
       const started = await until(() => { const q = popup(); return q && !isIdle(q); }, 10000);
-      const dialed = { ...lead, last2, from, was: shownStatus, target: NEXT_STATUS[now.status], noText: now.note === null || OPT_OUT.test(now.note) };
+      const dialed = { ...lead, last2, from, was: shownStatus, target: NEXT_STATUS[now.status], noText: now.note !== null && OPT_OUT.test(now.note) };
       if (!started) {
         unsure = dialed;
         throw new Halt(`I cannot tell if the call to ${lead.name} is live. I will not dial again until you hang up and click "Call is over".`);
@@ -681,7 +720,7 @@
     try { await fn(); } catch (e) {
       if (e.message !== 'Paused.' && !e.final) note(e);
       say(e instanceof Halt ? e.message : 'Something went wrong, so I stopped: ' + e.message, true);
-    } finally { busy = false; draw(); }
+    } finally { doing(''); busy = false; draw(); }
   }
   const start = () => run(async () => {
     formOpen();
@@ -763,7 +802,7 @@
     say(`${cur.name} is not marked yet.\nF8 = no answer, mark ${cur.target}, next lead\nF6 = they answered: add a note and status\nF7 = leave the status alone, next lead`);
   }
   function copyDetails() {
-    const text = `Version ${TEST ? 'test' : chrome.runtime.getManifest().version}\n${phoneDetails()}\nRecent problems:\n${problems.join('\n') || 'none'}`;
+    const text = `Version ${VERSION}\n${phoneDetails()}\nRecent problems:\n${problems.join('\n') || 'none'}\nSteps:\n${trail.map((t) => `${t.at} ${t.what}${t.took === undefined ? '' : ` ${t.took}s`}`).join('\n') || 'none'}`;
     say('Bug report:\n' + text);
     navigator.clipboard.writeText(text).then(() => say('Copied. Paste this where you report the bug:\n' + text), () => {});
   }
@@ -792,7 +831,7 @@
     .h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;cursor:move;user-select:none;touch-action:none;color:#9aa5b0}
     #groups label{display:inline-block;margin-left:8px;color:#f2f4f6} #choice{margin-top:6px} #choice:empty{display:none}
     details[open]{max-height:45vh;overflow:auto} [hidden]{display:none}
-  </style><div class="p"><div class="h" title="Drag to move"><span>Lead Dialer</span><button id="min" aria-expanded="true">Minimise</button></div>
+  </style><div class="p"><div class="h" title="Drag to move"><span>Lead Dialer <span id="ver"></span></span><button id="min" aria-expanded="true">Minimise</button></div>
     <div class="m" role="status"></div><div id="body"><div class="b">
     <button id="load">Load list</button><button id="na" class="g">No answer / call next (F8)</button>
     <button id="ans" class="g">They answered (F6)</button>
@@ -817,6 +856,7 @@
       <div class="t" id="tmsg" role="status"></div>
     </details></div><div class="c"></div></div>`;
   const $ = (s) => root.querySelector(s);
+  $('#ver').textContent = TEST ? VERSION : 'v' + VERSION;
   let spot = null;  // where it was dragged to
   let min = false;
   function minimise(on) {
@@ -826,6 +866,12 @@
     $('#min').setAttribute('aria-expanded', String(!on));
   }
   function say(text, warn) { $('.m').textContent = text; $('.m').classList.toggle('w', !!warn); draw(); }
+  function count() {
+    const secs = busy && !choice && since ? Math.round((Date.now() - since) / 1000) : 0;
+    $('.c').textContent = [queue && `${Math.min(pos, queue.length)} of ${queue.length} done, ${marked} marked`,
+      secs >= 5 && `this step: ${secs}s`].filter(Boolean).join(' · ');
+  }
+  setInterval(() => { if (busy) count(); }, 1000);
   function draw() {
     if (min && (flagged || choice || unsure || answered)) minimise(false); // its buttons are needed
     $('#form').hidden = !answered;
@@ -840,7 +886,7 @@
       return b;
     }) : []));
     $('#any').hidden = $('#skip').hidden = !flagged;
-    $('.c').textContent = queue ? `${Math.min(pos, queue.length)} of ${queue.length} done, ${marked} marked` : '';
+    count();
   }
   $('#load').onclick = start; $('#na').onclick = noAnswer; $('#next').onclick = nextOnly;
   $('#pause').onclick = pause; $('#any').onclick = callAnyway; $('#skip').onclick = skip;

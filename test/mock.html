@@ -7,7 +7,7 @@
 // The live-call screen and its "Hang up" button are a GUESS.
 const S = ['NEW','1ST CONTACT ATTEMPT','2ND CONTACT ATTEMPT','3RD CONTACT ATTEMPT','NOT INTERESTED','RECYCLED'];
 const leads = Array.from({length:14},(_,i)=>({id:String(100+i),name:'Fake Person '+String.fromCharCode(65+i),status:S[2],note:'left vm',phone:'312555'+(1001+i*11)}));
-const noteLog=[], texts=[]; let smsMode='', wrongNumber=false, saveMs=0, ignoreMarks=0, saveCode=0, hideUntil=0, keypads=0, opens=0, emptyUntil=0, onNote=null, onMark=null, menuFails=0, stuckPhones=0, deadNotes=0, saveCodes=[];
+const noteLog=[], texts=[]; let smsMode='', wrongNumber=false, saveMs=0, ignoreMarks=0, saveCode=0, hideUntil=0, keypads=0, opens=0, emptyUntil=0, onNote=null, onMark=null, menuFails=0, stuckPhones=0, deadNotes=0, deadPhones=0, pull=null, hideNotes=false, saveCodes=[];
 addEventListener('message',e=>{if(e.data.mock==='sent')texts.push(e.data.name+': '+e.data.text)});
 let seeRequests=()=>{}; window.PerformanceObserver=class{constructor(f){seeRequests=f}observe(){}};
 const frame=()=>smsw.querySelector('iframe').contentWindow;
@@ -29,6 +29,7 @@ function render(){
     r.style.cssText=`position:absolute;top:${(f+k)*H}px;height:${H}px`;
     r.innerHTML=`<span data-field=name><button class=nt><svg data-testid=TextSnippetIcon></svg></button><a>${l.name}</a></span><span data-field=status><input role=combobox aria-expanded=false value="${l.status}"><button class="MuiAutocomplete-popupIndicator">v</button></span><span data-field=generalNote>${l.note}</span><button class=ph><svg data-testid=LocalPhoneIcon></svg></button><button class=tx><svg data-testid=QuestionAnswerRoundedIcon></svg></button>`;
     r.querySelector('.nt').onclick=()=>notesUI(l); r.querySelector('.tx').onclick=()=>smsUI(l);
+    if(hideNotes)r.querySelector('[data-field=generalNote]').remove();
     if(sc.scrollLeft>50||Date.now()<hideUntil){r.querySelector('[data-field=status]').innerHTML='';r.querySelector('.nt').onclick=()=>notesUI(l);r.querySelector('.tx').onclick=()=>smsUI(l);r.querySelector('.ph').onclick=()=>phoneUI(l,'connecting');pad.append(r);return}
     const inp=r.querySelector('input');
     r.querySelector('.MuiAutocomplete-popupIndicator').onclick=()=>{if(menuFails-->0){setTimeout(render,50);return}inp.setAttribute('aria-expanded','true');inp.setAttribute('aria-controls','lb');
@@ -38,6 +39,7 @@ function render(){
     pad.append(r)});
 }
 function phoneUI(l,st){
+  if(st==='connecting'&&deadPhones-->0) return;
   if(st==='live'&&mode==='notabs'){phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button><svg data-testid="CallEndIcon"></svg></button></div>`;phone.querySelector('button').onclick=()=>{log.push('hangup '+l.name);live=null;setTimeout(()=>phoneUI(l,'idle'),300)};return}
   if(st==='live'&&mode==='same') st='idle';
   phone.innerHTML=`<div class="react-draggable"><b>${l.name}</b><button class=x><svg data-testid=CloseIcon></svg></button><span>To: +1 (XXX) XXX-XX${l.phone.slice(-2)} From: +1 (815) 555-0100</span><button>Dialer</button><button>Call Recordings</button>`+
@@ -49,7 +51,7 @@ function phoneUI(l,st){
   const h=phone.querySelector('[title="Hang up"]'); if(h) h.onclick=()=>{log.push('hangup '+l.name);live=null;setTimeout(()=>phoneUI(l,'idle'),300)};
 }
 // Hidden browsers may not fire scroll events, so watch the position instead.
-let last=''; setInterval(()=>{const k=[sc.scrollTop,sc.scrollLeft>50,Date.now()<hideUntil,Date.now()<emptyUntil].join();if(k!==last){last=k;render()}},30); render();
+let last=''; setInterval(()=>{if(pull!==null&&sc.scrollTop!==pull)sc.scrollTop=pull;const k=[sc.scrollTop,sc.scrollLeft>50,Date.now()<hideUntil,Date.now()<emptyUntil].join();if(k!==last){last=k;render()}},30); render();
 </script>
 <script src="../extension/content.js"></script>
 <script>
@@ -179,6 +181,16 @@ let last=''; setInterval(()=>{const k=[sc.scrollTop,sc.scrollLeft>50,Date.now()<
       await press('#na'); ok('and in the text and notes windows: texts, notes, marks, next',texts.length===1&&noteLog.length===1&&st('L')===S[3]&&/person m$/i.test(log.at(-1)));
       phoneUI=pu; smsUI=su; notesUI=nu; pick('');
       await fresh(['L']); phoneUI=(l,s)=>pu({...l,name:'Someone Else'},s); n4=log.length; await press('#na'); phoneUI=pu; ok('a really different name is still refused',log.length===n4&&/not showing Fake Person L/.test(msg())); }
+    // Getting stuck after the countdown. Each must end by itself in reasonable time.
+    const timed=async f=>{const t=Date.now();f();await w(200);while(q('#na').disabled&&Date.now()-t<200000)await w(100);return Math.round((Date.now()-t)/1000)};
+    let secs; await fresh(['L','M']); deadPhones=1; secs=await timed(()=>q('#na').click()); deadPhones=0; ok('phone window does not open on the first click: clicks again quickly ('+secs+'s)',lastDial('L')&&secs<15);
+    await fresh(['L','M']); deadPhones=1e9; n4=log.length; secs=await timed(()=>q('#na').click()); deadPhones=0; ok('phone window never opens: says so within a minute ('+secs+'s)',log.length===n4&&/phone/i.test(msg())&&secs<60);
+    await fresh(['L','M']); const far=leads.map((l,i)=>i).find(i=>leads[i].name==='Fake Person L'); sc.scrollTop=far>7?0:9999; await w(100); pull=sc.scrollTop; n4=log.length; secs=await timed(()=>q('#na').click()); ok('page keeps scrolling back: does not hang ('+secs+'s)',!q('#na').disabled&&secs<60); pull=null; q('#pause').click(); await settle();
+    ok('version shows at the top, also when minimised',q('.h #ver').textContent==='test'&&q('#ver').offsetHeight>0);
+    pick('Missed call'); auto(true); await fresh(['L','M']); texts.length=0; store.texts={}; hideNotes=true; render(); await press('#na'); ok('notes not visible: calls without asking',lastDial('L')&&q('#any').hidden);
+    await press('#na'); ok('and texts them once, notes it, carries on',st('L')===S[3]&&lastDial('M')&&texts.length===1&&texts[0].startsWith('Fake Person L')&&noteLog.at(-1)==="Fake Person L: Na'txt");
+    leads.find(l=>l.name==='Fake Person M').out=true; await press('#na'); leads.find(l=>l.name==='Fake Person M').out=false; ok('notes not visible but replied STOP: still no text',texts.length===1&&st('M')===S[4]); hideNotes=false; render(); pick('');
+    await fresh(['B']); n4=log.length; await press('#na'); ok('a readable opt-out note still stops',!q('#any').hidden&&log.length===n4); await press('#skip');
     // STOP replies
     const chk=v=>{q('#stopc').checked=v;q('#stopc').onchange()}, L=n=>leads.find(l=>l.name==='Fake Person '+n);
     const go=async n=>{live=null;phone.innerHTML='';q('#over').click();await fresh(n);store.texts={};texts.length=0;noteLog.length=0;n4=log.length};
@@ -192,7 +204,7 @@ let last=''; setInterval(()=>{const k=[sc.scrollTop,sc.scrollLeft>50,Date.now()<
     await go(['H']); L('H').status='RECYCLED'; render(); await press('#load'); opens=0; await press('#na'); ok('recycled leads are not checked first',opens===0&&lastDial('H'));
     pick('Missed call'); auto(true); await press('#na'); ok('but if the text window says STOP, no text, marked not interested',!texts.length&&st('H')===S[4]&&noteLog.join()==='Fake Person H: Replied STOP, opted out of texts'); L('H').out=false;
     await go(['L','M']); await press('#na'); await press('#na'); ok('check then text: still sends by itself, once',texts.length===1&&texts[0].startsWith('Fake Person L')&&lastDial('M')); pick(''); chk(false);
-    q('#info').click(); await w(300); ok('bug report lists recent problems without names',/Recent problems:\n\d\d:/.test(msg())&&!/Fake/.test(msg()));
+    q('#info').click(); await w(300); ok('bug report lists recent problems without names',/Recent problems:\n\d\d:/.test(msg())&&/Steps:\n\d\d:.* \d/.test(msg())&&!/Fake/.test(msg()));
     pick('Missed call'); auto(false); await start(['G']); q('#na').click(); ok('manual mode waits for you',await waitFor(/press send in RingCentral/)&&!texts.length);
     frame().postMessage({mock:'click'},'*'); await settle(); ok('manual mode notices the send',texts.length===1&&noteLog.join()==="Fake Person G: Na'txt");
     auto(true); await start(['B']); q('#any').click(); await settle(); await press('#na'); ok('opt-out lead is never texted',!texts.length&&noteLog.join()==='Fake Person B: Na');

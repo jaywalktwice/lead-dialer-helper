@@ -6,12 +6,12 @@
 // Layout copied from the real compose window. How the real one behaves after sending is a GUESS.
 const threads = {}; let lead = null, mode = '';
 const t = document.querySelector('textarea'), go = document.getElementById('go');
-const draw = () => { document.getElementById('to').textContent = '+1' + lead.phone; document.getElementById('opt').textContent = lead.out ? 'This recipient has opted out. Remove' : ''; thread.textContent = (threads[lead.name] || []).join(' | '); };
+const draw = () => { document.getElementById('to').textContent = '+1' + lead.phone; document.getElementById('opt').textContent = lead.out ? 'This recipient has opted out. Remove' : ''; thread.textContent = (threads[lead.phone] || []).join(' | '); };
 t.addEventListener('input', () => { go.disabled = !t.value; });
 go.onclick = () => {
   parent.postMessage({ mock: 'sent', name: lead.name, text: t.value }, '*');
   if (mode === 'silent') return;
-  (threads[lead.name] = threads[lead.name] || []).push(t.value); t.value = ''; go.disabled = true; draw();
+  (threads[lead.phone] = threads[lead.phone] || []).push(t.value); t.value = ''; go.disabled = true; draw();
 };
 window.addEventListener('message', (e) => {
   if (e.data.mock === 'open') { mode = e.data.mode; compose.hidden = !!e.data.keypad; t.value = ''; go.disabled = true;
